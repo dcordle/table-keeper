@@ -12,6 +12,7 @@ const { listSessions, pickSession } = require('../lib/run-sheet/sessions');
 const { browserSkip } = require('./helpers/browser');
 const { withPage } = require('./helpers/cdp');
 const { findChrome } = require('../lib/chrome');
+const { sane, where, picked, landing, arrowStatus } = require('./helpers/fight-layout');
 
 const PAGE = `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <button id="b" style="position:absolute;left:40px;top:40px;width:120px;height:40px">go</button>
@@ -145,6 +146,49 @@ describe('real-input page helpers', { skip: browserSkip() }, () => {
     });
   });
 
+  it('choose picks options of a plain select by typing, and the page hears each change', async () => {
+    const page_ = `<!doctype html><meta charset="utf-8"><body style="margin:0"><select id="m" style="position:absolute;left:40px;top:40px">
+      <option value="strike">Strike</option><option value="sweep">Sweep</option><option value="sweep2">Sweep (Double)</option>
+      <option value="shove">Shove</option><option value="tuck">Tuck in</option></select>
+      <script>window.heard = []; document.getElementById('m').addEventListener('change', (e) => window.heard.push(e.target.value));</script>`;
+    await withPage({ width: 600, height: 400 }, async (page) => {
+      await page.goto(`data:text/html;charset=utf-8,${encodeURIComponent(page_)}`);
+      await page.waitFor('document.getElementById("m")');
+      assert.strictEqual(await page.choose('#m', 'Sweep (D'), 'Sweep (Double)');
+      assert.strictEqual(await page.choose('#m', 'Sho'), 'Shove');
+      assert.strictEqual(await page.choose('#m', 'Tuck i'), 'Tuck in');
+      assert.strictEqual(await page.choose('#m', 'Str'), 'Strike');
+      assert.strictEqual(await page.evaluate('document.getElementById("m").value'), 'strike');
+      // typing passes through the options on the way ("Sweep" is heard before "Sweep (Double)"): the last four are the choices
+      assert.deepStrictEqual((await page.evaluate('window.heard')).slice(-4), ['sweep2', 'shove', 'tuck', 'strike']);
+      await assert.rejects(() => page.choose('#m', 'Nothing like it'), /no option starting/);
+    });
+  });
+
+  // the plain select above is chosen by typing alone, so it never needs the ArrowDown fallback: this one cannot be. Its
+  // letters, Enter and mouse-down are stopped (no type-to-select, no open list), so only ArrowDown can move it. macOS opens the list
+  // on ArrowDown rather than stepping a closed select, so the fallback has no route there (the letters carry it): skipped on the Mac
+  it('choose falls back to ArrowDown when typing cannot move the select, and the change is heard at every step', { skip: process.platform === 'darwin' && 'ArrowDown opens the list on macOS' }, async () => {
+    const page_ = `<!doctype html><meta charset="utf-8"><body style="margin:0"><select id="m" style="position:absolute;left:40px;top:40px">
+      <option value="strike">Strike</option><option value="sweep">Sweep</option><option value="shove">Shove</option><option value="tuck">Tuck in</option></select>
+      <script>window.heard = []; window.keys = [];
+      const m = document.getElementById('m');
+      m.addEventListener('change', (e) => window.heard.push(e.target.value));
+      m.addEventListener('mousedown', (e) => { e.preventDefault(); m.focus(); });
+      m.addEventListener('keydown', (e) => { window.keys.push(e.key); if (e.key !== 'ArrowDown') e.preventDefault(); });</script>`;
+    await withPage({ width: 600, height: 400 }, async (page) => {
+      await page.goto(`data:text/html;charset=utf-8,${encodeURIComponent(page_)}`);
+      await page.waitFor('document.getElementById("m")');
+      assert.strictEqual(await page.choose('#m', 'Tuck'), 'Tuck in');
+      assert.strictEqual(await page.evaluate('document.getElementById("m").value'), 'tuck');
+      assert.deepStrictEqual(await page.evaluate('window.heard'), ['sweep', 'shove', 'tuck'], 'the arrows stepped it, one change each');
+      const keys = await page.evaluate('window.keys');
+      assert.ok(keys.includes('T') && keys.includes('u'), `the letters were typed and refused: ${keys}`);
+      assert.ok(keys.includes('Enter'), `Enter was tried before the arrows: ${keys}`);
+      assert.strictEqual(keys.filter((k) => k === 'ArrowDown').length, 3, `three ArrowDown presses: ${keys}`);
+    });
+  });
+
   it('a click on a covered point reports hit false and the cover gets the click', async () => {
     await withPage({ width: 600, height: 400 }, async (page) => {
       await page.goto(URL_);
@@ -165,7 +209,8 @@ const FIXTURE = path.join(__dirname, 'fixtures', 'run-sheet-players');
 const SESSION = 'Session 03 - Next';
 const PARTY = ['Characters/PCs/Ada Moss.md', 'Characters/PCs/Ben Hart.md'];
 const [ADA, BEN] = PARTY;
-const PROBE = 'JSON.parse(document.body.dataset.probe || "null")';
+// the probe, with the error a part's probe threw (body.dataset.probeError, which gm.js catches per part) beside it, for `sane`
+const PROBE = '(() => { const p = JSON.parse(document.body.dataset.probe || "null"); if (p) p.probeError = document.body.dataset.probeError || null; return p; })()';
 const made = [];
 const servers = [];
 after(async () => {
@@ -223,11 +268,17 @@ async function addNew(page, name, count) {
   await page.type(name);
   await page.waitFor('document.querySelector("[data-faddnew]")');
   if (count !== undefined) { await tap(page, '#fAddCount'); await page.type(String(count)); }
+  const was = await page.evaluate('document.querySelectorAll("#side ol.to > li[data-frow]").length');
   await tap(page, '[data-faddnew]');
+  // the add's rows are in the page at once, its save a moment later, and the redraw the server's answer makes can come
+  // under the next press on a slow machine (CI, #908): the next step waits for the add to be saved (#852's rule)
+  await until(page, `document.querySelectorAll("#side ol.to > li[data-frow]").length > ${was} && p.saved === "Saved" && p.pending === 0`);
 }
 
 describe('the fight: adding anyone, by real input', { skip: browserSkip() }, () => {
-  it('count box: a real click on 1, type 3, gives 3', async () => {
+  // #888: Linux's and Windows's Chrome draw a number box's spinner over its right half (a bare 3.2rem box on Linux
+  // Chromium stepped 1 to 2 on a click 3/4 across), so the click lands there; a text box only places the cursor.
+  it('count box: a real click on 1, three quarters across, type 3, gives 3', async () => {
     const run = await start();
     await withPage({ width: 1449, height: 762 }, async (page) => {
       await page.goto(`${run.base}/?probe=1`);
@@ -239,7 +290,9 @@ describe('the fight: adding anyone, by real input', { skip: browserSkip() }, () 
       await until(page, 'p.fight && p.fight.rows.length > 0');
       await tap(page, '#fAddName');
       await page.type('Ice Drake');
-      await tap(page, '#fAddCount');
+      const count = await page.box('#fAddCount');
+      await tap(page, '#fAddCount', { offsetX: count.width * 0.75 });
+      assert.strictEqual(await page.evaluate('document.querySelector("#fAddCount").value'), '1', 'the click stepped nothing');
       await page.type('3');
       assert.strictEqual(await page.evaluate('document.querySelector("#fAddCount").value'), '3', 'the click selected the 1');
       await page.key('Enter');
@@ -349,11 +402,14 @@ describe('the fight: adding anyone, by real input', { skip: browserSkip() }, () 
       p = await until(page, 'p.saved === "Saved" && p.pending === 0 && p.fight.rows.some((r) => r.name === "Bouncer 1" && r.max === 30)');
       await tap(page, `[data-fpeek="${one.id}"]`);
       await page.waitFor('document.querySelector("[data-fsame]")');
-      assert.match(await page.evaluate('document.querySelector("[data-fsame]").textContent'), /^Same for all 3$/);
+      // step 6b Task 23 changed this on purpose (D3): the number is how many will take something, the two copies
+      assert.match(await page.evaluate('document.querySelector("[data-fsame]").textContent'), /^Same for all 2$/);
       await tap(page, '[data-fsame]');
       p = await until(page, 'p.saved === "Saved" && p.pending === 0 && p.fight.rows.filter((r) => /^Bouncer/.test(r.name) && r.max === 30).length === 3');
       assert.deepStrictEqual(['Bouncer 2', 'Bouncer 3'].map((n) => named(p, n).hp), [30, 30]);
-      assert.strictEqual(await page.evaluate('document.querySelectorAll("[data-fsame]").length'), 0, 'nothing left to copy to');
+      // step 6b Task 23 fix round 1 changed this on purpose: the button stays, disabled, saying why
+      assert.strictEqual(await page.evaluate('document.querySelector("[data-fsame]").disabled'), true, 'nothing left to copy to');
+      assert.match(await page.evaluate('document.querySelector("#acting .samebox").innerText'), /No copy can take these/);
       assert.deepStrictEqual(p.errors, []);
     });
   });
@@ -364,19 +420,7 @@ describe('the fight: adding anyone, by real input', { skip: browserSkip() }, () 
 // comes from another window's actions or from the page's own storage, never from a synthetic event.
 const WYRM = 'Creatures/Glacier Wyrm.md';
 const SIZES = [[1449, 762], [1280, 762], [1100, 762]];
-// What every layout test holds: no row clipped, no sideways scroll, the probe's layout fields there.
-function sane(p, where = '') {
-  const l = p.layout;
-  assert.ok(l, `${where}: a layout in the probe`);
-  for (const k of ['railW', 'sheetW', 'paneTop']) assert.strictEqual(typeof l[k], 'number', `${where}: layout.${k}`);
-  for (const k of ['folded', 'pvOpen']) assert.strictEqual(typeof l[k], 'boolean', `${where}: layout.${k}`);
-  assert.ok(l.grip && typeof l.grip.shown === 'boolean', `${where}: layout.grip`);
-  assert.ok('pvTop' in l && 'pvBottom' in l && 'cutTop' in l, `${where}: layout.pvTop, pvBottom, cutTop`);
-  const over = (l.rows || []).filter((r) => r.over);
-  assert.deepStrictEqual(over.map((r) => r.name), [], `${where}: rows clipped`);
-  assert.strictEqual(l.wide, false, `${where}: the page scrolls sideways`);
-  assert.deepStrictEqual(p.errors, [], `${where}: script errors`);
-}
+// What every layout test holds (no row clipped, no sideways scroll, the probe's layout fields there): helpers/fight-layout.js.
 // Both PCs to beat 1 (or `at`), then Fight on beat `on` (default the first), by real clicks.
 async function fightAt(page, run, { at = 0, on = 0 } = {}) {
   await page.goto(`${run.base}/?probe=1`);
@@ -416,7 +460,9 @@ describe('10a: the right pane holds the fight\'s beat', { skip: browserSkip() },
         ifs: Boolean(document.querySelector('#fightCut table.ifs')), jots: document.querySelectorAll('#fightCut [data-fjot]').length })`);
       let o = await only();
       assert.deepStrictEqual([o.cut, o.beats, o.sections, o.whole], [true, 0, 0, true], `the cut alone: ${JSON.stringify(o)}`);
-      assert.ok(o.pts > 0 && o.who && o.ifs && o.jots === 3, `points, who, if-they and the jots: ${JSON.stringify(o)}`);
+      // #897 d changed this on purpose: two jots (Bargain, Contingency: the Plan has a contingency beat); "<name> dropped."
+      // comes once a row is hurt or set Out
+      assert.ok(o.pts > 0 && o.who && o.ifs && o.jots === 2, `points, who, if-they and the jots: ${JSON.stringify(o)}`);
       sane(await P(page), 'cut');
       // full beat ↓, then Cut it down
       await tap(page, '#fightCut [data-pane="beat"]');
@@ -789,10 +835,12 @@ describe('10c: the folds', { skip: browserSkip() }, () => {
       sane(p, 'room again');
       await page.resize(1280, 762);
       p = await until(page, 'p.layout.railFolded');
-      // a GM click opens it: the pane narrows or folds, nothing scrolls sideways
+      // a GM click opens it. #897 g changed this on purpose: opening a column never folds the other (the pane narrows to
+      // its least, or the rail opens over the order where even that leaves no room), and nothing scrolls sideways
+      const was = p.layout.folded;
       await tap(page, '#railOpen');
       p = await until(page, '!p.layout.railFolded');
-      assert.ok(p.layout.folded, 'the pane folds to give the room');
+      assert.strictEqual(p.layout.folded, was, 'the pane stays as it was');
       sane(p, 'rail opened at 1280');
     });
   });
@@ -1610,6 +1658,28 @@ describe('stat boxes keep the mouse and the keyboard', { skip: browserSkip() }, 
     });
   });
 
+  // Task 31: a click into D&D's End of the night HP box selects its number too. This changes D&D on purpose
+  // (coordinator's ruling, 2026-11-24: the fault was the same in every system): before, the click left the caret
+  // where it landed and a typed 3 made 93.
+  it('a click into D&D\'s End of the night HP box selects the number: click, then 3 replaces it', async () => {
+    const run = await start();
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      await page.focusEvents();
+      await page.goto(`${run.base}/?probe=1`);
+      await settled(page);
+      const id = await page.evaluate('document.querySelector("#sheet [data-vhp]").dataset.vhp');
+      const box = `#sheet [data-vhp="${id}"]`;
+      const before = await page.evaluate(`document.querySelector(${JSON.stringify(box)}).value`);
+      assert.ok(before.length >= 1, 'the box is prefilled');
+      const at = await page.click(box);
+      assert.ok(at.inView && at.hit, JSON.stringify(at));
+      await page.type('3');
+      await page.key('Tab');
+      await settled(page);
+      assert.strictEqual(await page.evaluate(`document.querySelector(${JSON.stringify(box)}).value`), '3');
+    });
+  });
+
   // fix round 1, M4: a click into the box that already has focus selects it too
   it('a click into the focused max box selects it: 20 Enter, click, 21 gives 21', async () => {
     const run = await start();
@@ -1706,6 +1776,19 @@ describe('Esc and J, from the review of the fixes', { skip: browserSkip() }, () 
     });
   });
 
+  // #867: on Windows's and Linux's Chrome an arrow on a closed list changes it at once, firing `change`; a GM arrowing
+  // through the statuses to read them added one per press. Now the arrows only move the list; Enter adds what it shows,
+  // Escape puts it back. macOS opens its own menu on ArrowDown (headless draws none), so the arrows move nothing there.
+  it('#867: arrows on a closed status list add nothing; Enter adds the one shown, Esc adds none', async () => {
+    const run = await start();
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      const p0 = await startedFight(page, run);
+      const [one] = foes(p0);
+      await arrowStatus(page, sel('data-fstatus', one.id), async () => (await P(page)).fight.rows.find((r) => r.id === one.id).conds);
+      assert.deepStrictEqual((await P(page)).errors, []);
+    });
+  });
+
   it('D3: Esc empties damage typed and left, and clears its mark', async () => {
     const run = await start();
     await withPage({ width: 1449, height: 762 }, async (page) => {
@@ -1737,6 +1820,486 @@ describe('Esc and J, from the review of the fixes', { skip: browserSkip() }, () 
       await tap(page, '#fAddName');
       await page.waitFor('document.querySelector("#fHits button")');
       assert.strictEqual(await page.evaluate('document.querySelector("#fAddName").value'), 'Ben', 'the words stay');
+    });
+  });
+});
+
+// ---- step 6b Task 23 for D&D: Tab past the end (D2), rows held while typed (D3c), Same for all field by field (D3).
+// CoC's and GURPS's are in run-sheet-fight-systems-browser.test.js.
+describe('D&D: Tab, held rows and Same for all (step 6b Task 23), by real input', { skip: browserSkip() }, () => {
+  const pcFigures = (p) => p.fight.rows.filter((r) => r.kind === 'pc').map((r) => [r.name, r.ini, r.hp, r.max, r.ac]);
+  async function setUp(page, run) {
+    await page.goto(`${run.base}/?probe=1`);
+    await settled(page);
+    const b = run.model.beats[0];
+    await tap(page, `[id="beat:${b.key}"] [data-all]`);
+    await settled(page);
+    await tap(page, `[id="beat:${b.key}"] [data-fight]`);
+    return until(page, 'p.fight && p.fight.rows.length > 0 && p.saved === "Saved" && p.pending === 0');
+  }
+  const bouncers = async (page, n) => {
+    await addNew(page, 'Bouncer', n);
+    return until(page, `p.saved === "Saved" && p.pending === 0 && p.fight.rows.filter((r) => /^Bouncer /.test(r.name)).length === ${n}`);
+  };
+  async function typeIn(page, s, v, key = 'Enter') {
+    await tap(page, s);
+    await page.waitFor(`document.activeElement === document.querySelector(${JSON.stringify(s)})`, 2000);
+    await page.type(String(v));
+    await page.key(key);
+    return settled(page);
+  }
+
+  it('Add Bouncer ×3, then 10 Tab 9 Tab 8 Tab before Start: focus on Start, no PC figure changed, never a seen button', async () => {
+    const run = await start();
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      await setUp(page, run);
+      let p = await bouncers(page, 3);
+      const pcs = pcFigures(p);
+      const b = [1, 2, 3].map((i) => named(p, `Bouncer ${i}`).id);
+      await tap(page, sel('data-fini', b[0]));
+      const went = [];
+      for (const v of ['10', '9', '8']) { await page.type(v); await page.key('Tab'); went.push(await where(page)); }
+      assert.deepStrictEqual(went, [`data-fini=${b[1]}`, `data-fini=${b[2]}`, '#fNext']);
+      p = await until(page, `p.saved === "Saved" && p.pending === 0 && p.fight.rows.find((r) => r.id === ${JSON.stringify(b[2])}).ini === 8`);
+      assert.deepStrictEqual(b.map((id) => p.fight.rows.find((r) => r.id === id).ini), [10, 9, 8]);
+      assert.deepStrictEqual(pcFigures(p), pcs);
+      assert.strictEqual(p.fight.started, false);
+    });
+  });
+
+  it('the same after Start: focus stays on the last box with its number selected; Enter commits it and ends no turn', async () => {
+    const run = await start();
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      await startedFight(page, run);
+      let p = await bouncers(page, 3);
+      const turn = [p.fight.turn, p.fight.round];
+      const b = [1, 2, 3].map((i) => named(p, `Bouncer ${i}`).id);
+      await tap(page, sel('data-fini', b[0]));
+      const went = [];
+      for (const v of ['10', '9', '8']) { await page.type(v); await page.key('Tab'); went.push(await where(page)); }
+      assert.deepStrictEqual(went, [`data-fini=${b[1]}`, `data-fini=${b[2]}`, `data-fini=${b[2]}`]);
+      assert.deepStrictEqual(await picked(page), ['8', 0, 1]);
+      await page.key('Enter');
+      p = await until(page, `p.saved === "Saved" && p.pending === 0 && p.fight.rows.find((r) => r.id === ${JSON.stringify(b[2])}).ini === 8 && p.fight.rows.every((r) => !r.held)`);
+      assert.deepStrictEqual([p.fight.turn, p.fight.round], turn, 'no turn ended');
+      assert.strictEqual(await where(page), `data-fini=${b[2]}`);
+    });
+  });
+
+  // Task 23b B2: D&D's line for a row with numbers and no block stays (CoC and GURPS say nothing, their rows are complete)
+  it('a row with HP and no stat block says "No stat block in the vault." in its panel', async () => {
+    const run = await start();
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      await setUp(page, run);
+      let p = await bouncers(page, 2);
+      const id = named(p, 'Bouncer 1').id;
+      p = await typeIn(page, `[data-fmax="${id}"]`, 10);
+      await tap(page, `[data-fpeek="${id}"]`);
+      await until(page, 'p.fight.actingName === "Bouncer 1"');
+      assert.strictEqual(await page.evaluate(`(() => { const w = document.querySelector('#acting .warn'); return w && w.textContent; })()`), 'No stat block in the vault.');
+    });
+  });
+
+  it('with the source blank Same for all is disabled and "Type a number first" is on screen beside it; the copies\' typed initiatives are kept', async () => {
+    const run = await start();
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      await startedFight(page, run);
+      let p = await bouncers(page, 3);
+      const b = [1, 2, 3].map((i) => named(p, `Bouncer ${i}`).id);
+      p = await typeIn(page, sel('data-fini', b[1]), 9);
+      p = await typeIn(page, sel('data-fini', b[2]), 8);
+      await tap(page, `[data-fpeek="${b[0]}"]`);
+      await until(page, 'p.fight.actingName === "Bouncer 1"');
+      assert.strictEqual(await page.evaluate(`document.querySelector('#acting [data-fsame="${b[0]}"]').disabled`), true);
+      assert.match(await page.evaluate('document.querySelector("#acting .samebox").innerText'), /Same for all\s*Type a number first/);
+      p = await settled(page);
+      assert.deepStrictEqual([named(p, 'Bouncer 2').ini, named(p, 'Bouncer 3').ini], [9, 8]);
+    });
+  });
+
+  // D3 and review Part 2: once the copies had a typed initiative, Same for all was not offered at all (initiative first is
+  // the natural order at a table); now it is, counts them, and copies the rest
+  it('copies with typed initiatives: Same for all is offered, counts them, and each takes the source\'s max HP and AC', async () => {
+    const run = await start();
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      await startedFight(page, run);
+      let p = await bouncers(page, 3);
+      const b = [1, 2, 3].map((i) => named(p, `Bouncer ${i}`).id);
+      p = await typeIn(page, sel('data-fini', b[1]), 9);
+      p = await typeIn(page, sel('data-fini', b[2]), 8);
+      p = await typeIn(page, sel('data-fmax', b[0]), 22, 'Tab');
+      assert.strictEqual(await where(page), `data-fac=${b[0]}`);
+      await page.type('13');
+      await page.key('Enter');
+      p = await until(page, `p.saved === "Saved" && p.pending === 0 && p.fight.rows.find((r) => r.id === ${JSON.stringify(b[0])}).ac === 13`);
+      await tap(page, `[data-fpeek="${b[0]}"]`);
+      await until(page, 'p.fight.actingName === "Bouncer 1"');
+      assert.strictEqual(await page.evaluate(`document.querySelector('#acting [data-fsame="${b[0]}"]').textContent`), 'Same for all 2');
+      await tap(page, `#acting [data-fsame="${b[0]}"]`);
+      p = await until(page, `p.saved === "Saved" && p.pending === 0 && p.fight.rows.find((r) => r.id === ${JSON.stringify(b[2])}).max === 22`);
+      assert.deepStrictEqual(['Bouncer 2', 'Bouncer 3'].map((n) => [named(p, n).ini, named(p, n).max, named(p, n).hp, named(p, n).ac]), [[9, 22, 22, 13], [8, 22, 22, 13]]);
+      assert.strictEqual(await page.evaluate('document.querySelector("#acting [data-fsame]").disabled'), true, 'nothing left to copy');
+      assert.match(await page.evaluate('document.querySelector("#acting .samebox").innerText'), /Same for all\s*No copy can take these/);
+    });
+  });
+
+  it('a held number is placed before Start sorts (Start pressed straight from the column)', async () => {
+    const run = await start();
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      await setUp(page, run);
+      await addNew(page, 'Bouncer');
+      let p = await until(page, 'p.saved === "Saved" && p.pending === 0 && p.fight.rows.some((r) => r.name === "Bouncer")');
+      await tap(page, sel('data-fini', named(p, 'Bouncer').id));
+      await page.type('30');
+      await tap(page, '#fNext');
+      await page.waitFor('document.querySelector("#fStartAnyway") || JSON.parse(document.body.dataset.probe).fight.started');
+      if (await page.evaluate('Boolean(document.querySelector("#fStartAnyway"))')) await tap(page, '#fStartAnyway');
+      p = await until(page, 'p.fight.started && p.saved === "Saved" && p.pending === 0');
+      assert.strictEqual(named(p, 'Bouncer').ini, 30);
+      const n = p.fight.rows.filter((r) => r.in && r.ini !== null).map((r) => r.ini);
+      assert.ok(n.every((v, i) => i === 0 || n[i - 1] >= v), `sorted: ${n}`);
+      assert.strictEqual(p.fight.rows.filter((r) => r.in && r.kind !== 'lair')[0].name, 'Bouncer');
+    });
+  });
+
+  // Task 23 fix round 1: the page's scroll-padding-top is the one offset a rail jump gets (the beats' own scroll-margin
+  // went): the beat's top lands on the sticky bar's bottom plus 8, and in a fight the pane's offset is not doubled
+  for (const [width, height] of SIZES) {
+    it(`${width}: a rail jump puts the beat's top at the sticky bar plus 8; in a fight the pane's beat sits under its own bar`, async () => {
+      const run = await start();
+      await withPage({ width, height }, async (page) => {
+        await page.goto(`${run.base}/?probe=1`);
+        await settled(page);
+        const key = run.model.beats[1].key;
+        await tap(page, `#rail [data-go="beat:${key}"]`);
+        await page.sleep(100);
+        let l = await landing(page, `[id="beat:${key}"]`);
+        if (l.scrollY < l.maxY - 1) assert.ok(Math.abs(l.top - (l.bar + 8)) <= 3, `${width}: ${JSON.stringify(l)}`);
+        else assert.ok(l.top >= l.bar + 5, `${width} at the page's end: ${JSON.stringify(l)}`);
+        // in a fight the pane scrolls by itself, its beat under the pane's bar plus 8
+        await tap(page, `[id="beat:${run.model.beats[0].key}"] [data-all]`);
+        await settled(page);
+        await tap(page, `[id="beat:${run.model.beats[0].key}"] [data-fight]`);
+        await until(page, 'p.fight && p.saved === "Saved" && p.pending === 0');
+        const railState = () => page.evaluate(`(() => { const e = document.querySelector('#rail [data-go="beat:${key}"]'); if (!e) return 'none'; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? 'shown' : 'folded'; })()`);
+        let railLink = await railState();
+        // the fight's layout folds the rail by itself below 1449 at this height (still the pane's own scroll, not the page's); the GM's way to a jump there is to open it
+        if (width === 1449) assert.strictEqual(railLink, 'shown', 'the rail shows in a fight at 1449');
+        else {
+          assert.strictEqual(railLink, 'folded', `${width}: the rail starts folded in a fight`);
+          await tap(page, '#railOpen');
+          await page.sleep(200);
+          railLink = await railState();
+        }
+        // an opened rail that cannot show is a failure, not a skipped check (Task 23b A3)
+        assert.strictEqual(railLink, 'shown', `${width}: the GM's tap on the rail's opener shows its beats`);
+        await tap(page, `#rail [data-go="beat:${key}"]`);
+        await page.sleep(100);
+        l = await landing(page, `[id="beat:${key}"]`);
+        // the pane must have room past the beat, or the offset goes unchecked: fail rather than skip
+        assert.ok(l.sheetScroll < l.maxSheet - 1, `${width} fight: the pane reached its end, the offset is not checked: ${JSON.stringify(l)}`);
+        assert.ok(Math.abs(l.top - (l.sheetTop + l.rbar + 8)) <= 3, `${width} fight: ${JSON.stringify(l)}`);
+      });
+    });
+  }
+
+  // Task 23: the page's scroll-padding-top keeps a box or link reached by Tab below the sticky bar
+  it('1100: Shift-Tab onto a link under the sticky bar brings it below the bar', async () => {
+    const run = await start();
+    await withPage({ width: 1100, height: 762 }, async (page) => {
+      await page.goto(`${run.base}/?probe=1`);
+      await settled(page);
+      // a beat's Bring box and the control Tab reaches just before it, a little above it (read only: nothing is set)
+      const ALL = `Array.from(document.querySelectorAll('#sheet a[tabindex="0"], #sheet button, #sheet input, #sheet select, #sheet summary')).filter((e) => e.offsetParent && !e.disabled)`;
+      const pair = await page.evaluate(`(() => { const all = ${ALL};
+        for (let i = 1; i < all.length; i++) {
+          const b = all[i]; const a = all[i - 1];
+          if (!b.matches('input[data-bring]')) continue;
+          const gap = b.getBoundingClientRect().top - a.getBoundingClientRect().top;
+          if (gap > 40 && gap < 300) return { i: i - 1, bring: b.dataset.bring };
+        }
+        return null; })()`);
+      assert.ok(pair, 'a Bring box with a control above it');
+      const jot = `#sheet input[data-bring="${pair.bring}"]`;
+      const boxA = () => page.evaluate(`(() => { const r = (${ALL})[${pair.i}].getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; })()`);
+      const bar = await page.evaluate('document.querySelector(".top").getBoundingClientRect().bottom');
+      // the wheel puts the control above the box under the bar, the box in view
+      const a0 = await boxA();
+      await page.wheel(500, 400, Math.round(a0.top - bar / 2));
+      const a1 = await boxA();
+      assert.ok(a1.top < bar, `the control is under the bar before: ${a1.top} < ${bar}`);
+      await tap(page, jot);
+      await page.key('Tab', { shift: true });
+      assert.ok(await page.evaluate(`document.activeElement === (${ALL})[${pair.i}]`), 'Shift-Tab reached it');
+      const a2 = await boxA();
+      assert.ok(a2.top >= bar && a2.bottom <= 762, `below the bar: ${JSON.stringify(a2)} bar ${bar}`);
+    });
+  });
+});
+
+// Task 9, audit S2: outside a fight the players' column had no fold and no grip; it was a fixed 400 px, the sheet 480
+// at 1100, and a drag at its edge selected the page's text. It folds and drags as the fight's pane does, with the same
+// layout code and the same kept choices (`rs:layout`): it folds itself at 1100 unless the GM set a fold, and the GM's
+// fold, either way, is remembered.
+describe('S2: the players\' column outside a fight', { skip: browserSkip() }, () => {
+  const side = (page) => page.evaluate(`(() => { const r = (s) => Math.round(document.querySelector(s).getBoundingClientRect().width);
+    const app = document.getElementById('app'); return { side: r('#side'), sheet: r('#sheet'), rail: r('#rail'), folded: app.classList.contains('sidef'),
+      grip: getComputedStyle(document.getElementById('grip')).visibility !== 'hidden' && document.getElementById('grip').getBoundingClientRect().width > 0,
+      wide: document.documentElement.scrollWidth > innerWidth }; })()`);
+  const probe = (page) => page.evaluate(PROBE);
+  const reloaded = async (page) => {
+    await page.evaluate('window.__before = true');
+    await page.reload();
+    await until(page, '!window.__before && p.saved === "Saved" && p.pending === 0');
+  };
+
+  for (const w of [1449, 1280]) {
+    it(`${w}: the grip drags 60 px each way, Fold folds to a strip, and both are kept through a reload`, async () => {
+      const run = await start();
+      await withPage({ width: w, height: 762 }, async (page) => {
+        await page.goto(`${run.base}/?probe=1`);
+        await settled(page);
+        let s = await side(page);
+        assert.deepStrictEqual([s.side, s.folded, s.grip, s.wide], [400, false, true, false], JSON.stringify(s));
+        assert.strictEqual(s.sheet, w - 220 - 12 - 400);
+        const g = await page.box('#grip');
+        await page.drag(g.left + g.width / 2, 400, g.left + g.width / 2 - 60, 400);
+        s = await side(page);
+        assert.strictEqual(s.side, 460, 'dragged 60 left: the column is 60 wider');
+        assert.strictEqual(await page.evaluate('String(getSelection())'), '', 'a drag selects no text');
+        const g2 = await page.box('#grip');
+        await page.drag(g2.left + g2.width / 2, 300, g2.left + g2.width / 2 + 120, 300);
+        s = await side(page);
+        assert.strictEqual(s.side, 340, 'and 120 back the other way');
+        await reloaded(page);
+        assert.strictEqual((await side(page)).side, 340, 'the width is kept');
+        await tap(page, '#sideFold');
+        s = await side(page);
+        assert.deepStrictEqual([s.folded, s.side, s.grip], [true, 40, false]);
+        assert.strictEqual(s.sheet, w - 220 - 40, 'the sheet takes the room');
+        await reloaded(page);
+        assert.strictEqual((await side(page)).folded, true, 'the fold is kept');
+        // the strip opens it from anywhere along its height
+        const strip = await page.box('#sideOpen');
+        await page.clickAt(strip.left + strip.width / 2, strip.bottom - 40);
+        s = await side(page);
+        assert.deepStrictEqual([s.folded, s.side], [false, 340]);
+        assert.deepStrictEqual((await probe(page)).errors, []);
+      });
+    });
+  }
+
+  it('1100: the column folds itself; opened by hand it stays open, through a reload and a fight', async () => {
+    const run = await start();
+    await withPage({ width: 1100, height: 762 }, async (page) => {
+      await page.goto(`${run.base}/?probe=1`);
+      let p = await settled(page);
+      let s = await side(page);
+      assert.deepStrictEqual([s.folded, s.side, s.wide], [true, 40, false], JSON.stringify(s));
+      assert.strictEqual(s.sheet, 1100 - 220 - 40, 'the sheet has the room it lacked (480 before)');
+      assert.strictEqual(p.layout.auto.side, true, 'folded by the page, not the GM');
+      assert.strictEqual(p.layout.saved.sideFolded, null, 'nothing kept');
+      await tap(page, '#sideOpen');
+      s = await side(page);
+      assert.strictEqual(s.folded, false);
+      p = await settled(page);
+      assert.strictEqual(p.layout.saved.sideFolded, false, 'the GM\'s open is kept');
+      await reloaded(page);
+      assert.strictEqual((await side(page)).folded, false, 'a fold the GM set wins over the page\'s own');
+      // a fight and back leaves it as the GM set it
+      p = await fightAt(page, run);
+      sane(p, '1100 fight');
+      await tap(page, '#fEnd');
+      await tap(page, '#fEnd');
+      await until(page, '!p.fight');
+      assert.strictEqual((await side(page)).folded, false);
+      assert.deepStrictEqual((await probe(page)).errors, []);
+    });
+  });
+
+  it('a fold set at 1449 holds at 1100, and a window made wide again leaves the GM\'s fold alone', async () => {
+    const run = await start();
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      await page.goto(`${run.base}/?probe=1`);
+      await settled(page);
+      await tap(page, '#sideFold');
+      await page.resize(1100, 762);
+      // a slow machine lays the page out again well after the resize: wait for the width, then let it settle
+      await until(page, 'innerWidth === 1100');
+      await page.sleep(200);
+      let p = await probe(page);
+      assert.deepStrictEqual([(await side(page)).folded, p.layout.auto.side], [true, false], 'folded by the GM, not the page');
+      await page.resize(1449, 762);
+      await until(page, 'innerWidth === 1449');
+      await page.sleep(200);
+      assert.strictEqual((await side(page)).folded, true);
+      // never touched: folded at 1100 by the page, open again at 1449
+      await tap(page, '#sideOpen');
+      await page.evaluate('localStorage.removeItem("rs:layout")');
+      await page.reload();
+      await settled(page);
+      await page.resize(1100, 762);
+      await until(page, 'innerWidth === 1100 && p.layout.sideFolded');
+      assert.strictEqual((await side(page)).folded, true, 'the page folds it at 1100');
+      await page.resize(1449, 762);
+      await until(page, 'innerWidth === 1449 && !p.layout.sideFolded');
+      p = await probe(page);
+      assert.deepStrictEqual([(await side(page)).folded, p.layout.auto.side], [false, false], 'and opens it with room again');
+      assert.deepStrictEqual(p.errors, []);
+    });
+  });
+});
+
+// Task 9 fix round 1: the find box lives in the rail, which a fight at 1100 folds. "/" reaches it from anywhere (never
+// while typing in a box), opening the rail first.
+describe('the find box from the keyboard', { skip: browserSkip() }, () => {
+  // fix round 2: one column (1000 wide and under) has no rail; the box tops the sheet there, and "/" reaches it
+  it('1000, one column: the find box tops the sheet, and "/" from far down the page brings it into view', async () => {
+    const run = await start();
+    await withPage({ width: 1000, height: 762 }, async (page) => {
+      await page.goto(`${run.base}/?probe=1`);
+      await settled(page);
+      assert.strictEqual(await page.evaluate('document.getElementById("find").closest("#sheet") !== null'), true, 'in the sheet');
+      await tap(page, '#endBtn');
+      await page.sleep(400);
+      assert.ok(await page.evaluate('scrollY') > 500, 'far down the page');
+      await page.click('#end h2', { offsetX: 6 });
+      await page.key('/');
+      await page.waitFor('document.activeElement && document.activeElement.id === "find"', 2000);
+      await page.waitFor('(() => { const r = document.getElementById("find").getBoundingClientRect(); return r.width > 0 && r.top >= document.getElementById("top").getBoundingClientRect().bottom && r.bottom <= innerHeight; })()', 2000);
+      await page.type('chapel');
+      await page.waitFor('document.querySelector("#findHits [data-findhit]")');
+      await page.key('Enter');
+      await page.waitFor('document.querySelector("#drawer.open h2") && document.querySelector("#drawer h2").textContent === "The Chapel Yard"');
+      assert.deepStrictEqual((await P(page)).errors, []);
+    });
+  });
+  // Task 12 (Task 9's deferred minor): opening the rail at 1100 would fold the fight's open pane, so "/" puts the box
+  // atop the pane instead, rail and pane as they were; once the GM leaves it, it goes back under the rail's heading.
+  it('1100, in a fight with the rail folded: "/" tops the open pane with the box, folding nothing; Enter opens the first hit', async () => {
+    const run = await start();
+    await withPage({ width: 1100, height: 762 }, async (page) => {
+      let p = await fightAt(page, run, { on: run.model.beats.findIndex((b) => b.contingency) });
+      assert.strictEqual(p.layout.railFolded, true, 'the fight folded the rail');
+      assert.strictEqual(p.layout.folded, false, 'the pane is open');
+      // focus off any box: a click on the fight's round line
+      await page.click('#round');
+      await page.key('/');
+      await page.waitFor('document.activeElement && document.activeElement.id === "find"', 2000);
+      await page.sleep(200);
+      p = await P(page);
+      assert.deepStrictEqual([p.layout.railFolded, p.layout.folded], [true, false], 'nothing folded or opened');
+      assert.strictEqual(await page.evaluate('document.getElementById("find").closest("#sheet") !== null'), true, 'atop the pane');
+      const v = await page.evaluate('(() => { const r = document.getElementById("find").getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; })()');
+      assert.strictEqual(v, true, 'the box is on screen');
+      assert.strictEqual(await page.evaluate('document.getElementById("find").value'), '', 'the slash is not typed');
+      await page.type('chapel');
+      await page.waitFor('document.querySelector("#findHits [data-findhit]")');
+      await page.key('Enter');
+      await page.waitFor('document.querySelector("#drawer.open h2") && document.querySelector("#drawer h2").textContent === "The Chapel Yard"');
+      sane(await P(page), '1100 fight, find atop the pane');
+      await page.key('Escape');
+      await tap(page, '#fAddName');
+      await page.waitFor('document.getElementById("find").closest("#rail") !== null', 2000);
+      // "/" typed in a box is a slash
+      await page.key('/');
+      assert.strictEqual(await page.evaluate('document.getElementById("fAddName").value'), '/');
+    });
+  });
+  // CodeRabbit #895: with the pane scrolled down, "/" brings the box atop the pane into view, below the pane's bar
+  it('1100, in a fight with the pane scrolled down: "/" brings the box into view under the bar, folding nothing', async () => {
+    const run = await start();
+    await withPage({ width: 1100, height: 762 }, async (page) => {
+      let p = await fightAt(page, run, { on: run.model.beats.findIndex((b) => b.contingency) });
+      assert.deepStrictEqual([p.layout.railFolded, p.layout.folded], [true, false]);
+      await tap(page, '#paneWhole');
+      await page.waitFor('document.querySelector("#sheet section#people")');
+      const pane = await page.box('#sheet');
+      await page.wheel(pane.left + 100, 400, 900);
+      p = await until(page, 'p.layout.paneTop >= 450');
+      await page.click('#sheet section#people h2', { offsetX: 6 });
+      await page.key('/');
+      await page.waitFor('document.activeElement && document.activeElement.id === "find"', 2000);
+      await page.waitFor(`(() => { const r = document.getElementById("find").getBoundingClientRect(); const bar = document.querySelector("#sheet > .rbar").getBoundingClientRect();
+        return r.width > 0 && r.top >= bar.bottom - 1 && r.bottom <= innerHeight; })()`, 2000);
+      p = await P(page);
+      assert.deepStrictEqual([p.layout.railFolded, p.layout.folded], [true, false], 'nothing folded or opened');
+    });
+  });
+  it('1100, in a fight with the rail and the pane folded: "/" opens the rail and the box', async () => {
+    const run = await start();
+    await withPage({ width: 1100, height: 762 }, async (page) => {
+      let p = await fightAt(page, run, { on: run.model.beats.findIndex((b) => b.contingency) });
+      await tap(page, '#paneFold');
+      p = await until(page, 'p.layout.folded');
+      assert.strictEqual(p.layout.railFolded, true, 'the fight folded the rail');
+      await page.click('#round');
+      await page.key('/');
+      await page.waitFor('document.activeElement && document.activeElement.id === "find"', 2000);
+      p = await until(page, '!p.layout.railFolded');
+      assert.strictEqual(p.layout.folded, true, 'the pane stays folded');
+      assert.strictEqual(await page.evaluate('document.getElementById("find").closest("#rail") !== null'), true, 'in the rail');
+      sane(await P(page), '1100 fight, rail opened by "/"');
+    });
+  });
+});
+
+// Task 9 fix round 1 (audit S7 in a fight): the cut's points take missed and overtaken as the beat's do
+describe('S7 in a fight: the cut\'s points', { skip: browserSkip() }, () => {
+  it('missed and overtaken are settable on the cut, and one click on the box clears either', async () => {
+    const run = await start();
+    const b = run.model.beats[0];
+    assert.ok((b.points || []).length, 'the first beat has points');
+    const key = b.points[0].key;
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      await fightAt(page, run);
+      const li = '#fightCut ul.pts li:first-child';
+      const mark = async () => { await settled(page); const s = (await (await fetch(`${run.base}/api/state`)).json()).state; return (s.points[key] || {}).mark || ''; };
+      await tap(page, `${li} [data-ptalt="missed"]`);
+      assert.strictEqual(await mark(), 'missed');
+      await tap(page, `${li} [data-ptalt="overtaken"]`);
+      assert.strictEqual(await mark(), 'overtaken');
+      await tap(page, `${li} .ptb[data-pt]`);
+      assert.strictEqual(await mark(), '', 'one click on the box clears it');
+      await tap(page, `${li} .pt-t`);
+      assert.strictEqual(await mark(), 'landed', 'the words take the click');
+      sane(await P(page), 'cut points');
+    });
+  });
+});
+
+// Task 9 fix round 2: the Add box's Enter took nearCast's surname-only top hit ("Mary Goodwin" added Peter Goodwin).
+// A known note wins on Enter only on a word start or a near typo (FM.enterChoice); otherwise Enter adds a blank row by
+// the typed name. The list a click picks from is unchanged.
+describe('the Add box\'s Enter', { skip: browserSkip() }, () => {
+  it('a shared surname adds a blank row; a word start or a near typo adds the note', async () => {
+    const run = await start();
+    // Garrick Fell, in no beat of this Plan, so not in the fight already
+    const FELL = 'Characters/NPCs/Garrick Fell.md';
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      await fightAt(page, run);
+      const enter = async (text, test) => {
+        await tap(page, '#fAddName');
+        await page.type(text);
+        await page.waitFor('document.querySelector("#fHits button")');
+        await page.key('Enter');
+        return until(page, `p.saved === "Saved" && p.pending === 0 && (${test})`);
+      };
+      // the list still offers Garrick Fell for a click
+      await tap(page, '#fAddName');
+      await page.type('Mary Fell');
+      await page.waitFor(`document.querySelector('#fHits [data-faddpick="${FELL}"]')`);
+      await page.key('Enter');
+      let p = await until(page, 'p.saved === "Saved" && p.pending === 0 && p.fight.rows.some((r) => r.name === "Mary Fell")');
+      const mary = p.fight.rows.find((r) => r.name === 'Mary Fell');
+      assert.strictEqual(mary.note || null, null, 'a blank row, no note');
+      assert.ok(!p.fight.rows.some((r) => r.note === FELL), 'Garrick Fell is not added');
+      p = await enter('Garick Fell', `p.fight.rows.some((r) => r.note === ${JSON.stringify(FELL)})`);
+      assert.strictEqual(p.fight.rows.filter((r) => r.note === FELL).length, 1, 'a near typo adds the note');
+      const FEN = 'Characters/NPCs/Sister Fen.md';
+      p = await enter('Sister F', `p.fight.rows.some((r) => r.note === ${JSON.stringify(FEN)})`);
+      assert.ok(!p.fight.rows.some((r) => r.name === 'Sister F'), 'a word start adds the note, not a blank row');
+      assert.deepStrictEqual(p.errors, []);
     });
   });
 });

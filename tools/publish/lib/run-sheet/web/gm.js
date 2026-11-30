@@ -17,7 +17,7 @@
 //
 // The seam (`window.RunSheetPage`): `dispatch`, `model()`, `state()`, `derived()`, `ui`, `render()`
 // and `parts`, an array of { beatButtons(beat) -> html, side() -> html|null, click(event) -> bool,
-// probe() -> object, sheetTop(derived) -> html, beforeBeat(beat) -> html, focusAttrs: [attribute],
+// probe() -> object, sheetTop(derived) -> html, beforeBeat(beat) -> html, sectionButtons(id) -> html, focusAttrs: [attribute],
 // pane(derived) -> { title, beat, cut } | null }. A part's `pane` makes `#sheet` the fight's right pane
 // (plan 6a Task 10): the cut, the whole beat or the whole sheet under a bar, in its own scroll.
 // Scripts loaded after this one push parts in (the fight view, gm-fight.js); the page calls them on
@@ -82,7 +82,9 @@
     pending: [], answered: [], inflight: false, clientId: randomId(), seq: 0, switching: false,
     down: false, putFailing: false, saveFailed: false, putRev: 0, savedRev: 0, heardRev: 0,
     retry: null, resyncTimer: null, notes: [], drafts: {},
-    ui: { focus: null, focusGroup: null, armed: null, record: '', copyMsg: '', hits: {} },
+    // badVital: an end-panel figure refused (`rowId|field` -> { text, why, saved }), kept as typed and never saved, until
+    // the saved figure changes by another route
+    ui: { focus: null, focusGroup: null, armed: null, record: '', copyMsg: '', hits: {}, badVital: {} },
     modelAt: 0,
     view: null, viewTicket: 0, drawerNote: null,
   };
@@ -149,6 +151,8 @@
   function takeStatus(st) {
     if (!st) return;
     G.saveFailed = st.saving === 'failing';
+    // a filing running now (Task 11b, F3): the title box says so and is read-only until it ends
+    if (G.filing !== Boolean(st.filing) && !G.filedWait) { G.filing = Boolean(st.filing); if (G.model) update(); }
     if (st.record === 'failing') note(recordFailedText(st.recordError), { kind: 'bad', id: `rf:${st.recordError}` });
     else recordOk();
     indicator();
@@ -192,6 +196,8 @@
   // Every change: reduce, redraw, send.
   function act(a) {
     if (G.switching) return; // the sheet is changing session: nothing is done to the old one
+    // a title still being typed goes first: the filing the next action may start takes it (D2)
+    if (a.type !== 'setTitle' && G.ui.titleDraft != null) commitTitle();
     a.id = `${G.clientId}-${++G.seq}`;
     const at = new Date().toISOString();
     a.at = at; // the server keeps the action's own time (Review L2), so a queued action logs when it was done
@@ -377,7 +383,29 @@
       refresh();
     });
     es.addEventListener('record-kept', (ev) => { const d = data(ev); if (d.path) note(keptText(d.path), { id: `kept:${d.path}` }); });
-    es.addEventListener('record-filed', (ev) => { const d = data(ev); if (d.path && !G.tableLog) { G.tableLog = d.path; update(); } });
+    // the filing's start and end (Task 11b, F3); its end waits for the model that says what it was filed as
+    es.addEventListener('filing', (ev) => {
+      const on = Boolean(data(ev).on);
+      if (!on && G.filedWait) return;
+      if (G.filing !== on) { G.filing = on; update(); }
+    });
+    es.addEventListener('record-filed', (ev) => {
+      const d = data(ev);
+      if (d.path && !G.tableLog) { G.tableLog = d.path; update(); }
+      // a session from the record is named now: the model says under what (the title box's "Filed as")
+      if (G.session && G.session.fromRecord) {
+        G.filedWait = true;
+        const done = () => { G.filedWait = false; G.filing = false; update(); };
+        // a read that fails is tried again each second, for half a minute (the filing never is): the session is filed,
+        // and the title box stays read-only until the model says under what (CodeRabbit #895)
+        let tries = 0;
+        const read = () => getJson('/api/model').then((m) => { takeModel(m); done(); }).catch(() => {
+          if (!G.filedWait) return;
+          if (++tries < 30) setTimeout(read, 1000); else done();
+        });
+        read();
+      }
+    });
     es.addEventListener('record-failed', (ev) => { const d = data(ev); recordOk(); note(recordFailedText(d.error), { kind: 'bad', id: `rf:${d.error}` }); });
     es.addEventListener('record-ok', () => recordOk());
     es.onerror = () => { if (!G.down) lost(); };
@@ -402,7 +430,9 @@
   const castOf = (p) => (G.model.cast || []).find((c) => c.note === p) || null;
   const pcOf = (p) => (G.model.pcs || []).find((x) => x.note === p) || null;
   // a place goes by its title, the reader's one rule (place-name.js): never a folder note's "index"
-  const nameOf = (p) => { const pc = pcOf(p); if (pc) return pc.name; const c = castOf(p); if (c) return c.name; const n = noteInfo(p); return n ? (n.title || n.name) : stem(p); };
+  // the no-Plan page names every note by the record's display name first (Task 11b, F11: never a raw file stem)
+  const recName = (p) => { const r = G.model && G.model.record; return (r && r.names && r.names[p]) || null; };
+  const nameOf = (p) => { const rn = recName(p); if (rn) return rn; const pc = pcOf(p); if (pc) return pc.name; const c = castOf(p); if (c) return c.name; const n = noteInfo(p); return n ? (n.title || n.name) : stem(p); };
   const portraitOf = (p) => { const pc = pcOf(p); if (pc && pc.portrait) return pc.portrait; const n = noteInfo(p); if (n && n.portrait) return n.portrait; const c = castOf(p); return c ? c.portrait : null; };
   const unmaskOf = (p) => { const n = noteInfo(p); return n && n.unmask ? n.unmask : null; };
   const isUnmasked = (d, p) => d.unmaskedNow.some((u) => u.note === p);
@@ -427,16 +457,21 @@
   const showableMaps = () => G.model.showableMaps || [];
   const mapName = (p) => { const m = (G.model.mapNotes || {})[p]; return (m && m.name) || stem(p); };
   const groups = () => (SHOW && G.model && G.state ? SHOW.groupsOf(G.model, G.state) : []);
+  // Every panel on the players' screen (#914): the groups of PCs and each place the GM put up by itself, as players.js
+  // draws them. Show goes to one of these; Where they are and Move them stay with the groups of PCs.
+  const panels = () => (SHOW && G.model && G.state ? SHOW.groupsOf(G.model, G.state, { open: true }) : []);
   const panelOf = (g) => (G.state.panels && G.state.panels[g]) || { people: [], backdrop: null, placeOff: false };
   // The focused group (plan decision 12): the last group whose beat the GM touched, else the first group.
-  function focusedGroup(gs = groups()) {
+  function focusedGroup(gs = panels()) {
     if (!gs.length) return null;
     if (G.ui.focusGroup && gs.some((g) => g.key === G.ui.focusGroup)) return G.ui.focusGroup;
+    // a place up by itself was focused last (#914, PRENTICE review 1): among the groups of PCs, the last one touched
+    if (G.ui.pcGroup && gs.some((g) => g.key === G.ui.pcGroup)) return G.ui.pcGroup;
     const atBeat = G.ui.focus && gs.find((g) => g.beat === G.ui.focus);
     return (atBeat || gs[0]).key;
   }
   // Where a beat's Show goes: the beat's own group (the focused one when a hub has several), else the focused group.
-  function groupForBeat(b, gs = groups()) {
+  function groupForBeat(b, gs = panels()) {
     const own = b.contingency ? [] : gs.filter((g) => g.beat === b.key);
     if (!own.length) return focusedGroup(gs);
     const f = focusedGroup(gs);
@@ -451,7 +486,13 @@
     }
     return key;
   }
-  const touch = (group) => { if (group) G.ui.focusGroup = group; };
+  const touch = (group) => {
+    if (!group) return;
+    G.ui.focusGroup = group;
+    if (groups().some((g) => g.key === group)) G.ui.pcGroup = group;
+  };
+  // The focused group of PCs (#914, PRENTICE review 1): who a fight ticks and stands for; never a place up by itself.
+  const focusedPcGroup = () => focusedGroup(groups());
 
   // ------------------------------------------------------------------ Move them (plan 6a Task 7, review F13)
   // Every place in the vault the party can go: the reader's placeKeys, each with its own note's name.
@@ -476,7 +517,8 @@
     return list.sort((a, b) => a.name.localeCompare(b.name));
   }
   const NEW_PLACE = (t) => `+ New place: ${t}`;
-  const NO_PLACE = 'No known place by that name: choose "+ New place" to make one';
+  // Enter in an empty Move box (audit S6): said beside the box, never in a browser bubble
+  const MOVE_EMPTY = 'Type a place, or pick one from the list';
   const placeChoices = (text) => (FM ? FM.addChoices(knownPlaces(), text, RS.castSearch, 8, NEW_PLACE) : []);
   // A group's place, for the GM: its beat's place (or spot's), else the place beat's, else its beat's title.
   function groupPlace(g, d = D()) {
@@ -486,20 +528,30 @@
     return place ? link(place) : esc(groupLabel(g.key, d));
   }
   // The box: type a place (the page's own list under it offers the near ones; no browser datalist as well, final
-  // review P-A2), Enter takes the top known hit, and a new one is only ever the explicit "+ New place: <typed>"
-  // choice under it (P-S10).
+  // review P-A2). Enter takes a known place its words truly name (FM.enterChoice), and with none, makes the typed place, as "+ New place: <typed>" under
+  // it does (audit S6, which overturned P-S10's explicit choice only). Enter with nothing typed says so beside the box.
   // `where` tells a group's boxes apart (Hand over, a Here strip): each keeps its own focus and choices.
   function moveBoxHTML(group, where) {
     const id = `${where}|${group}`;
     const hits = (G.ui.moveHits && G.ui.moveHits[id]) || [];
-    return `<span class="movebox"><input data-moveg="${esc(group)}" data-movebox="${esc(id)}" placeholder="Move them to…" aria-label="Move ${esc(groupWho(group))} to a place" autocomplete="off"><span class="hits" data-mhits="${esc(id)}">${moveHitsHTML(group, hits)}</span></span>`;
+    const say = (G.ui.moveSay || {})[id] || '';
+    return `<span class="movebox"><input data-moveg="${esc(group)}" data-movebox="${esc(id)}" placeholder="Move them to…" aria-label="Move ${esc(groupWho(group))} to a place" autocomplete="off"><span class="hits" data-mhits="${esc(id)}">${moveHitsHTML(group, hits)}</span><span class="warn movesay" data-movesay="${esc(id)}" role="status">${esc(say)}</span></span>`;
+  }
+  function moveSay(id, text) {
+    G.ui.moveSay = G.ui.moveSay || {};
+    if (text) G.ui.moveSay[id] = text; else delete G.ui.moveSay[id];
+    const el = document.querySelector(`[data-movesay="${CSS.escape(id)}"]`);
+    if (!el) return;
+    el.textContent = text || '';
+    // a box at the window's bottom edge: the words come into view under it
+    if (text) el.scrollIntoView({ block: 'nearest' });
   }
   function moveHitsHTML(group, hits) {
     return hits.map((c) => (c.isNew
       ? `<button type="button" class="new" data-movenew="${esc(c.name)}" data-moveg="${esc(group)}">${esc(c.label)}</button>`
       : `<button type="button" data-movepick="${esc(c.note)}" data-moveg="${esc(group)}">${esc(c.name)}</button>`)).join('');
   }
-  const groupWho = (key) => ((groups().find((g) => g.key === key) || {}).pcs || []).map((p) => first(nameOf(p))).join(', ');
+  const groupWho = (key) => ((groupByKey(key) || {}).pcs || []).map((p) => first(nameOf(p))).join(', ');
   // The Move list closes on Esc and on any press outside its box (final review P-A1), as the Colours menu does: the
   // press goes on to do what it says, and the typed words stay in the box. `keep` is the box pressed in, if any.
   function closeMoveLists(keep = null) {
@@ -544,9 +596,15 @@
   document.addEventListener('focusin', (ev) => { if (ev.target.matches && ev.target.matches('input[data-movebox]')) reopenMoveList(ev.target); });
   // Move a group's PCs to a known place (`note`) or a typed one (`name`). The place's beat becomes the focus.
   function moveGroup(group, { note, name }) {
-    const g = groups().find((x) => x.key === group);
-    if (!g) return;
+    const whole = groupByKey(group);
+    if (!whole || !whole.pcs.length) return;
+    // on the no-Plan page the GM may pick PCs in the row (Task 8 fix round 1): Move them moves those as a group of their
+    // own, else the whole row
+    const picked = whole.pcs.filter((p) => (G.ui.picked || {})[p] === whole.key);
+    const g = { ...whole, pcs: picked.length ? picked : whole.pcs };
+    for (const p of g.pcs) if (G.ui.picked) delete G.ui.picked[p];
     if (G.ui.moveHits) for (const k of Object.keys(G.ui.moveHits)) if (k.endsWith(`|${group}`)) delete G.ui.moveHits[k];
+    if (G.ui.moveSay) for (const k of Object.keys(G.ui.moveSay)) if (k.endsWith(`|${group}`)) delete G.ui.moveSay[k];
     document.querySelectorAll(`input[data-moveg="${CSS.escape(group)}"]`).forEach((box) => { box.value = ''; });
     const names = g.pcs.map((p) => first(nameOf(p)));
     let key;
@@ -575,9 +633,75 @@
     G.ui.focus = key;
     touch(key);
     update();
-    // the sheet (the pane, in a fight) goes to where they went (final review P4.5)
-    goTo(`beat:${key}`);
+    // the sheet (the pane, in a fight) goes to where they went (final review P4.5); the no-Plan page stays where the GM
+    // is, with Where they are at its top
+    if (!REC()) goTo(`beat:${key}`);
   }
+  // ------------------------------------------------------------------ the no-Plan page (plan Task 8)
+  // A night with no Plan reads `model.record` (read-record.js): where the crew is, Coming up, the cards ranked around the
+  // focused group's place (record-rank.js), Background, Last time and World. The PCs the sheet has not placed yet stand
+  // where the record has them (`whereNow`): one row, `CREW`, whose Move them moves them all. Nothing is placed on open:
+  // opening files nothing (#855).
+  const REC = () => (G.model && G.model.record) || null;
+  const RR = window.RunSheetRecordRank;
+  const CREW = '__crew';
+  const unplacedCrew = () => pcs().filter((p) => !posOf(p.note)).map((p) => p.note);
+  function groupByKey(key) {
+    if (key === CREW) return REC() ? { key: CREW, beat: null, spot: null, pcs: unplacedCrew() } : null;
+    return groups().find((g) => g.key === key) || null;
+  }
+  // A group's place note: its spot's or beat's place; null for a place typed tonight (no note, so nothing ranks Here).
+  // Where the record has the crew the sheet has not placed: the reader's whereNow (the last session's Table Log, the World
+  // State, the Handoff's first place, the PC notes; never tonight's log, whose positions live in the state).
+  const crewPlace = () => { const r = REC(); return (r && r.whereNow && r.whereNow.place) || null; };
+  function groupPlaceNote(g, d = D()) {
+    if (g.key === CREW) return crewPlace();
+    const b = d.beats.find((x) => x.key === g.beat);
+    const spot = b && g.spot ? (b.spots || []).find((x) => x.key === g.spot) : null;
+    return (spot && spot.note) || (b && b.place) || null;
+  }
+  // The rows of Where they are: every placed group, then the crew the sheet has not placed, if any.
+  function whereGroups() {
+    const out = groups().slice();
+    if (unplacedCrew().length) out.push(groupByKey(CREW));
+    return out;
+  }
+  // The focused group's place, what the cards and places rank by.
+  // The focused row of Where they are: the crew not placed yet when the GM picked it (or when no group is placed),
+  // else the page's focused group.
+  function recFocus(gs = groups()) {
+    if (unplacedCrew().length && (G.ui.focusGroup === CREW || !gs.length)) return CREW;
+    return gs.length ? focusedGroup(gs) : null;
+  }
+  function rankPlace(d) {
+    const f = recFocus();
+    const g = f ? groupByKey(f) : null;
+    return g ? groupPlaceNote(g, d) : null;
+  }
+  function ranked(d) {
+    const r = REC();
+    const where = rankPlace(d);
+    const out = RR ? RR.rankCards(r.cards || [], where, r.loc || {}, r.peopleAt || {}) : { here: [], could: r.cards || [], elsewhere: [] };
+    return { ...out, where, places: RR ? RR.placesFor(where, r.loc || {}, out.here) : [] };
+  }
+  // Fight here on the no-Plan page (gm-fight.js asks first): the crew the sheet has not placed stand where the record has
+  // them, so they are put there quietly (no move is logged: they did not move), and the fight finds them standing there,
+  // or offers them on Add when it is elsewhere.
+  // `list` stands where the record has the crew (its place beat made first, quietly); false when the record names no place
+  // the sheet knows.
+  function placeAtRecord(list) {
+    const at = crewPlace();
+    const key = at ? (G.model.placeKeys || {})[at] : null;
+    if (!key || !list.length) return false;
+    if (!D().beats.some((b) => b.key === key)) act({ type: 'improvise', key, title: nameOf(at), place: at, quiet: true });
+    act({ type: 'moveAll', pcs: list, to: { beat: key, spot: null, title: nameOf(at) } });
+    return key;
+  }
+  function placeCrew() {
+    const key = placeAtRecord(unplacedCrew());
+    if (key) touch(key);
+  }
+
   // "Where the party is" (F13): one row per group at the top of Hand over, with its place and Move them.
   function partyWhereHTML(d) {
     const gs = groups();
@@ -598,7 +722,7 @@
 
   // ------------------------------------------------------------------ drawing
   function focusKey(el) {
-    const own = ['data-jot', 'data-bring', 'data-movebox', 'data-vhp', 'data-vcond', 'data-where', 'data-orphan', 'data-pt', 'data-hand', 'data-stop', 'data-fire'];
+    const own = ['data-jot', 'data-bring', 'data-movebox', 'data-vhp', 'data-vkey', 'data-vcond', 'data-where', 'data-orphan', 'data-pt', 'data-ptfocus', 'data-hand', 'data-stop', 'data-fire', 'data-wpick', 'data-wback'];
     for (const a of own.concat(...parts.map((p) => p.focusAttrs || []))) {
       const v = el.getAttribute(a);
       if (v) return `[${a}="${CSS.escape(v)}"]`;
@@ -607,7 +731,7 @@
   }
   // An end-panel box saves on `change`, which a redraw would swallow: the box is replaced, its words put
   // back, and leaving it then fires nothing. So a box whose words differ from the saved ones commits first.
-  const COMMIT_ON_CHANGE = '#sheet [data-where], #sheet [data-vhp], #sheet [data-vcond], #sheet #advance';
+  const COMMIT_ON_CHANGE = '#sheet [data-where], #sheet [data-vhp], #sheet [data-vkey], #sheet [data-vcond], #sheet #advance';
   let committing = false;
   let renders = 0;
 
@@ -624,6 +748,9 @@
     clearTimeout(press.timer);
     press.on = false;
     if (press.owed) { press.owed = false; update(); }
+    // what a part owes the release, after the click has landed and the redraw has come (Task 23, D3c: the fight's held
+    // rows are placed now, never on the press, so nothing moves under the pointer)
+    for (const p of parts) if (p.afterPress) p.afterPress();
   }
   const endHoldOf = (n) => () => { if (press.n === n) endHold(); };
   document.addEventListener('pointerdown', (ev) => {
@@ -631,6 +758,8 @@
     press.on = true;
     press.n++;
     clearTimeout(press.timer);
+    // A release that never comes is cut off after 2 s. A press held that long ends its hold here, mid-press: the
+    // redraw owed comes, and afterPress may place the fight's held rows (Task 23) while the button is still down.
     press.timer = setTimeout(endHoldOf(press.n), 2000);
   }, true);
   // the click's own handlers redraw as usual (capture, before them); a redraw still owed comes after them
@@ -656,11 +785,25 @@
   document.addEventListener('focusin', (ev) => { if (wantFocus && ev.target.getAttribute && focusKey(ev.target) !== wantFocus) wantFocus = null; });
 
   // Every change: redraw, then put focus, caret and half-typed words back.
+  // A refused end-panel figure stands until the saved one changes by another route (another window, a long rest): then
+  // the box shows what is saved. Pruned here, where the figure changes, not while the panel is drawn.
+  function pruneBadVitals() {
+    const keys = Object.keys(G.ui.badVital);
+    if (!keys.length || !G.model || !G.state) return;
+    const rows = D().vitals;
+    for (const key of keys) {
+      const at = key.lastIndexOf('|');
+      const v = rows.find((x) => x.rowId === key.slice(0, at));
+      if (!v || String(G.ui.badVital[key].saved ?? '') !== String(v[key.slice(at + 1)] ?? '')) delete G.ui.badVital[key];
+    }
+  }
   function update() {
     if (press.on) { press.owed = true; return; }
     // called from inside a redraw (a box the redraw removes fires blur and change): once it is done
     if (drawing) { drawAgain = true; return; }
     press.owed = false;
+    pruneBadVitals();
+    prunePicks();
     let a = document.activeElement;
     if ((!a || a === document.body) && wantFocus) a = document.querySelector(wantFocus) || a;
     if (!committing && a && a.matches && a.matches(COMMIT_ON_CHANGE) && a.value.trim() !== a.defaultValue.trim()) {
@@ -676,7 +819,8 @@
     G.drafts = {};
     document.querySelectorAll('#sheet input[data-jot], #sheet input[data-bring], #sheet input[data-movebox], #newBeat').forEach((el) => { if (el.value) G.drafts[focusKey(el)] = el.value; });
     // the box being typed in keeps its words too (an end-panel box changes the state only on blur)
-    const typing = sel && a.closest && a.closest('#sheet, #side') && /^(INPUT|TEXTAREA)$/.test(a.tagName) ? a.value : null;
+    // and a status list keeps the status arrowed to and not yet added (#867)
+    const typing = sel && a.closest && a.closest('#sheet, #side') && (/^(INPUT|TEXTAREA)$/.test(a.tagName) || (a.matches && a.matches('select[data-fstatus]'))) ? a.value : null;
     render();
     if (typing !== null) { const el = document.querySelector(sel); if (el) el.value = typing; }
     for (const [k, v] of Object.entries(G.drafts)) { const el = k && document.querySelector(k); if (el && !el.value) el.value = v; }
@@ -721,10 +865,11 @@
     for (const part of parts) if (!G.pane && part.pane) G.pane = part.pane(d) || null;
     $('#rail').innerHTML = railHTML(d);
     $('#sheet').innerHTML = sheetHTML(d);
+    placeFind();
     renderSide(d);
     if (G.pane && wasPane) $('#sheet').scrollTop = sheetTop;
     document.querySelectorAll('[data-keepscroll]').forEach((el) => { if (kept[el.dataset.keepscroll]) el.scrollTop = kept[el.dataset.keepscroll]; });
-    G.om = G.pane ? orderMin() : ORDER_FLOOR;
+    G.om = G.pane ? orderMin(d) : ORDER_FLOOR;
     applyLayout();
     document.querySelectorAll('[data-mhits]').forEach(placeMoveList);
     drawerShow();
@@ -760,6 +905,7 @@
   const RAIL_TOP = [['handover', 'Hand over'], ['pcs', 'The PCs'], ['run', 'The run']];
   const RAIL_END = [['people', 'People'], ['places', 'Places and maps'], ['threads', 'Threads'], ['long', 'If you run long'], ['end', 'End of the night'], ['prep', "Prep's working"]];
   function railHTML(d) {
+    if (REC()) return recordRailHTML(d);
     const faces = (list) => (list.length ? `<span class="fc">${list.map((p) => face(p.note)).join('')}</span>` : '');
     const beats = d.beats.filter((b) => !b.contingency).concat(d.beats.filter((b) => b.contingency));
     const off = pcs().filter((p) => { const x = posOf(p.note); return x && x.off; });
@@ -773,7 +919,7 @@
     }).join('');
     h += `<a class="b ${off.length ? 'here' : ''}" title="A PC in no beat (asleep, elsewhere)">Off-screen${faces(off)}</a>`;
     const canGoOff = pcs().filter((p) => !off.includes(p));
-    if (canGoOff.length) h += `<div class="offs">${canGoOff.map((p) => `<button class="mini" type="button" data-off="${esc(p.note)}" title="Move ${esc(p.name)} off-screen">${esc(first(p.name))}</button>`).join('')}</div>`;
+    if (canGoOff.length) h += `<div class="offs">${canGoOff.map((p) => `<button class="mini" type="button" data-off="${esc(p.note)}" title="Move ${esc(nameOf(p.note))} off-screen">${esc(first(nameOf(p.note)))}</button>`).join('')}</div>`;
     if (unplaced.length) h += `<a class="b" title="PCs the sheet has not placed at any beat yet">Not placed yet${faces(unplaced)}</a>`;
     h += RAIL_END.map(([id, t]) => `<a data-go="${id}">${t}</a>`).join('');
     return h;
@@ -781,7 +927,11 @@
 
   // What a part puts above a beat (the After the fight box).
   const beforeBeat = (b) => parts.map((p) => (p.beforeBeat && p.beforeBeat(b)) || '').join('');
-  const sec = (id, title, body) => `<section class="s" id="${id}"><h2>${title}</h2>${body}</section>`;
+  // A section's buttons from the parts (`sectionButtons(id)`: the GURPS to-hit calculator's on the PCs) sit on its bar.
+  const sec = (id, title, body) => {
+    const btns = parts.map((p) => (p.sectionButtons && p.sectionButtons(id)) || '').join('');
+    return `<section class="s" id="${id}">${btns ? `<div class="sbar"><h2>${title}</h2>${btns}</div>` : `<h2>${title}</h2>`}${body}</section>`;
+  };
   const BRIEF_LABELS = { overview: 'Overview', world: 'World', stops: 'Good places to stop' };
 
   // The right pane in a fight: a strip for when it is folded, a bar (the fight's title, the way back, Fold ⟩), then
@@ -799,6 +949,7 @@
     return `${strip}${bar}${body}<p class="wholelink"><a class="lk" id="paneWhole" data-pane="whole">Whole run sheet</a> <span class="note">the brief, every beat, people, places and the end of the night</span></p>`;
   }
   function wholeHTML(d) {
+    if (REC()) return recordHTML(d);
     const m = G.model;
     let h = '';
     for (const part of parts) if (part.sheetTop) h += part.sheetTop(d) || '';
@@ -824,6 +975,236 @@
     return h;
   }
 
+  // ------------------------------------------------------------------ the no-Plan page, drawn (plan Task 8)
+  // Top to bottom: the header and the title box; Where they are, with Move them and Fight here on each row (audit P1,
+  // P6); Coming up; the cards, Here, Could come to them, then Elsewhere folded; Background, folded; Last time and World;
+  // Places, People and the PCs; the one line on what needs a Plan; End of the night. The rail lists the same, in the
+  // same order (P2, P5). Every word comes from `model.record` and `model.rules.words`.
+  const TITLE_BAD = /[\\/:*?"<>|#^[\]]/;
+  const TITLE_BAD_TEXT = 'A title can\'t hold \\ / : * ? " < > | # ^ [ ]';
+  const RAIL_REC_END = [['places', 'Places'], ['people', 'People'], ['pcs', 'The PCs'], ['end', 'End of the night']];
+  function recordRailHTML(d) {
+    const rk = ranked(d);
+    const card = (c) => `<a class="b" data-go="card:${esc(c.id)}">${esc(c.title)}</a>`;
+    let h = '<button type="button" class="railstrip" id="railOpen" title="Open the run list" aria-label="Open the run list">⟩</button>';
+    h += '<div class="hd rhd">Run sheet<button type="button" id="railFold" title="Fold the run list to a thin strip" aria-label="Fold the run list">⟨</button></div>';
+    h += '<a data-go="where">Where they are</a>';
+    // the same groups as Where they are, each focusable, then the PCs off-screen
+    const rows = whereGroups();
+    const f = recFocus();
+    const faces = (list) => `<span class="fc">${list.map((p) => face(p)).join('')}</span>`;
+    h += rows.map((g) => {
+      const note = groupPlaceNote(g, d);
+      const b = g.key === CREW ? null : d.beats.find((x) => x.key === g.beat);
+      const at = note ? nameOf(note) : (b ? b.title : '');
+      return `<a class="b rg ${rows.length > 1 && g.key === f ? 'here' : ''}" data-pgroup="${esc(g.key)}" tabindex="0" role="link" title="Rank the cards around this group">${esc(at || '—')}${faces(g.pcs)}</a>`;
+    }).join('');
+    const off = pcs().filter((p) => { const x = posOf(p.note); return x && x.off; }).map((p) => p.note);
+    if (off.length) h += `<div class="b rg">Off-screen${faces(off)}</div>`;
+    h += '<a data-go="coming">Coming up</a>';
+    if (rk.here.length) h += `<div class="hd">Here</div>${rk.here.map(card).join('')}`;
+    if (rk.could.length) h += `<div class="hd">Could come to them</div>${rk.could.map(card).join('')}`;
+    h += RAIL_REC_END.map(([id, t]) => `<a data-go="${id}">${t}</a>`).join('');
+    return h;
+  }
+
+  const filedNow = () => Boolean((G.session && G.session.filed) || (G.state && G.state.filed));
+  // The title box (D2, D8): typed before the filing, the index's name once there is an index, "Filed as:" once there is one (an index is a filed session, Task 12, F7).
+  function titleHTML() {
+    const ses = G.session || {};
+    if (filedNow() && ses.filed) return `<div class="rtitle" id="rfiled"><span class="muted">Filed as:</span> <b>${esc(ses.title || ses.label || '')}</b></div>`;
+    if (ses.index) return `<div class="rtitle" id="rindex"><span class="muted">Filed as:</span> <b>${esc(ses.title || stem(ses.index))}</b></div>`;
+    if (filedNow()) return '<div class="rtitle"><span class="muted">Filing…</span></div>';
+    const v = G.ui.titleDraft != null ? G.ui.titleDraft : (G.state.title || '');
+    // while the filing runs the box holds what it was filed with, read-only, and says so beside it (Task 11b, F3)
+    const busy = Boolean(G.filing || G.filedWait);
+    return `<div class="rtitle"><label for="rtitle">Tonight's title (optional)</label> <input id="rtitle" value="${esc(v)}" placeholder="${esc(ses.openTitle || '')}" maxlength="80" autocomplete="off"${busy ? ' readonly aria-readonly="true"' : ''}>`
+      + ` <span class="warn" id="rtbad" role="status">${TITLE_BAD.test(v) ? esc(TITLE_BAD_TEXT) : ''}</span>`
+      + (busy ? `<span class="note" id="rfiling" role="status">Filing ${esc(ses.label || 'the session')}…</span></div>`
+        : '<span class="note">The session is filed on the first thing that happens at the table.</span></div>');
+  }
+  function commitTitle() {
+    const v = G.ui.titleDraft;
+    G.ui.titleDraft = null;
+    if (v == null || filedNow() || G.filing || G.filedWait || RS.cleanTitle(v) === (G.state.title || '')) return;
+    act({ type: 'setTitle', title: v });
+  }
+
+  // Fight here for a place note: the fight part's own button (data-fplace), or nothing (no fights, a fight running).
+  const fightAt = (note) => (note ? parts.map((x) => (x.placeButtons && x.placeButtons(note)) || '').join('') : '');
+  function whereRowHTML(g, d, many, focus) {
+    const note = groupPlaceNote(g, d);
+    const b = g.key === CREW ? null : d.beats.find((x) => x.key === g.beat);
+    let place;
+    if (note) place = link(note);
+    else if (b) place = esc(b.title);
+    else place = '<span class="muted">a place the record does not name</span>';
+    // a place typed tonight has no note: its beat's own Fight
+    const fight = note ? fightAt(note) : (b ? parts.map((x) => (x.beatButtons && x.beatButtons(b)) || '').join('') : '');
+    // a place only the PC notes give is said to come from them (Task 11b, F8): the record said nothing of where
+    const fromPcs = ((REC() || {}).whereNow || {}).from === 'pc-notes';
+    const from = g.key === CREW && note ? ` <span class="note">${fromPcs ? 'from the PC notes' : 'from the record'}</span>` : '';
+    // the crew the sheet has not placed, where the record has them: one click puts them on the players' screen there
+    // (#897 a), quietly, as Fight here does; opening the page places nobody
+    const show = g.key === CREW && note && (G.model.placeKeys || {})[note]
+      ? ' <button type="button" class="mini" data-wshow="" title="Put the crew on the players\' screen at this place (logs no move)">Show on players\' screen</button>' : '';
+    // each PC a chip: picked, Move them moves the picked ones alone; "off" sends that PC off-screen (the rail's own action)
+    const chip = (p) => {
+      const on = (G.ui.picked || {})[p] === g.key;
+      const nm = nameOf(p);
+      return `<span class="pchip ${on ? 'on' : ''}"><button type="button" class="pick ${on ? 'on' : ''}" data-wpick="${esc(p)}" data-wrowkey="${esc(g.key)}" aria-pressed="${on}" title="${on ? `Picked: Move them moves the picked PCs. Click: unpick ${esc(nm)}` : `Pick ${esc(nm)}: Move them then moves the picked PCs alone`}">${face(p)}${esc(first(nm))}</button><button type="button" class="mini off" data-off="${esc(p)}" title="Move ${esc(nm)} off-screen" aria-label="${esc(nm)} off-screen">off</button></span>`;
+    };
+    const lead = many ? `<a class="lk wfocus" data-pgroup="${esc(g.key)}" tabindex="0" role="link" title="Rank the cards and places around this group">${focus ? 'Focused' : 'Focus'}</a>` : '';
+    return `<li class="wrow ${many && focus ? 'focus' : ''}" data-wrow="${esc(g.key)}"><span class="who">${g.pcs.map(chip).join('')}</span> <span class="at">at ${place}${from}</span>${show}${lead ? ` ${lead}` : ''} <span class="wact">${moveBoxHTML(g.key, 'where')}${fight ? ` <span class="wbtns">${fight}</span>` : ''}</span></li>`;
+  }
+  // Off-screen PCs (asleep, elsewhere): a quiet line, each with "back" to the focused row.
+  function offHTML() {
+    const off = pcs().filter((p) => { const x = posOf(p.note); return x && x.off; });
+    if (!off.length) return '';
+    // "back" only where there is somewhere to go (fix round 3): else the line says how to make one
+    const can = Boolean(backTarget());
+    const back = (p) => (can ? ` <button type="button" class="mini" data-wback="${esc(p.note)}" title="Bring ${esc(nameOf(p.note))} back to the focused group">back</button>` : '');
+    return `<p class="woff note" id="woff">Off-screen: ${off.map((p) => `<span class="pchip">${face(p.note)}${esc(first(nameOf(p.note)))}${back(p)}</span>`).join(' ')}${can ? '' : ' <span class="muted">back: Move them first</span>'}</p>`;
+  }
+  // A pick holds only while its PC stands in the row it was picked in: a PC moved by any route (Move them, Fight here,
+  // the rail, another window) is unpicked (fix round 3). Run before each redraw (update), never inside it: a redraw
+  // only reads the picks, and a stale one already reads as unpicked there (Task 12).
+  function prunePicks() {
+    if (!G.ui.picked || !G.model || !G.state || !G.model.record) return;
+    const rows = whereGroups();
+    for (const [pc, key] of Object.entries(G.ui.picked)) {
+      const row = rows.find((g) => g.key === key);
+      if (!row || !row.pcs.includes(pc)) delete G.ui.picked[pc];
+    }
+  }
+  function recordWhereHTML(d) {
+    const rows = whereGroups();
+    if (!rows.length) return (pcs().length ? '<p class="muted">Every PC is off-screen.</p>' : '<p class="muted">No party given: start the sheet with <code>gma table</code> to have the PCs on it.</p>') + offHTML();
+    const f = recFocus();
+    return `<ul class="where-rec">${rows.map((g) => whereRowHTML(g, d, rows.length > 1, g.key === f)).join('')}</ul>${offHTML()}`;
+  }
+  // "back" for an off-screen PC: to the focused group's place (the Here strip's own `move`); to the crew not placed yet,
+  // where the record has them; with no group at all, where the record has the crew.
+  // Where "back" goes: the focused placed group, else (the crew not placed yet, or nobody placed) where the record has the
+  // crew, if the sheet knows that place; null when there is nowhere.
+  function backTarget() {
+    const f = recFocus();
+    const g = f && f !== CREW ? groupByKey(f) : null;
+    if (g) return { group: g };
+    const at = crewPlace();
+    return at && (G.model.placeKeys || {})[at] ? { record: at } : null;
+  }
+  function bringBack(pc) {
+    const t = backTarget();
+    if (!t) return;
+    if (t.group) {
+      const b = D().beats.find((x) => x.key === t.group.beat);
+      act({ type: 'move', pc, to: { beat: t.group.beat, spot: t.group.spot || null, title: b ? b.title : '' } });
+      return;
+    }
+    // that PC alone, where the record has the crew: the others stay where the record has them, unplaced
+    placeAtRecord([pc]);
+  }
+
+  const listHTML = (htmls) => `<ul>${htmls.map((x) => `<li>${x}</li>`).join('')}</ul>`;
+  // Tonight's jots, newest first: a night with no Plan has no beat to hold them (audit S4, ruling 2)
+  function tonightHTML() {
+    const js = (G.state.jots || []).slice().reverse();
+    if (!js.length) return '';
+    return `<h4 class="lab">Tonight so far</h4><ul class="jots" id="tonight">${js.map((j) => `<li><span class="tm">${esc(hhmm(j.at))}</span><span>${esc(j.text)}</span>${armBtn(`unjot:${j.id}`, '✕', `data-unjot="${esc(j.id)}" class="mini"`, 'Delete this jot')}</li>`).join('')}</ul>`;
+  }
+  function comingHTML() {
+    return tonightHTML() + comingRecordHTML();
+  }
+  function comingRecordHTML() {
+    const cu = REC().comingUp || {};
+    const w = REC().world || {};
+    let h = '';
+    const lead = cu.lead;
+    if (lead) {
+      const people = (lead.people || []).map((p) => link(p)).join(' · ');
+      const hits = (lead.hits || []).map((p) => link(p)).join(' · ');
+      const sched = lead.scheduleHtml || (lead.schedule || []).map(esc);
+      h += `<div class="card lead"><div class="bh"><span class="lbl">The clock</span><h3>${esc(lead.title)}</h3>${lead.place ? `<span class="at">at ${link(lead.place)}</span>` : ''}${fightAt(lead.place)}</div>`
+        + (sched.length ? `<h4 class="lab">Schedule</h4>${listHTML(sched)}` : '')
+        + (people ? `<h4 class="lab">People</h4><p>${people}</p>` : '')
+        + `<h4 class="lab">What could hit this</h4><p>${hits || '<span class="muted">Nothing on the record.</span>'}</p></div>`;
+    }
+    if (cu.handoff) h += `<h4 class="lab">Handoff</h4>${cu.handoffHtml || `<p>${esc(cu.handoff)}</p>`}`;
+    if (cu.empty) h += `<p class="muted">${esc(cu.empty)}</p>`;
+    const kv = [];
+    if (w.date) kv.push(`<b>In-game date</b><span>${w.dateHtml || esc(w.date)}</span>`);
+    if ((w.clocks || []).length) kv.push(`<b>Clocks</b><span>${(w.clocksHtml || w.clocks.map(esc)).join('<br>')}</span>`);
+    if (kv.length) h += `<div class="kv">${kv.join('')}</div>`;
+    const inSched = new Set((lead && lead.schedule) || []);
+    const ints = (cu.intentions || []).map((t, i) => [t, (cu.intentionsHtml || [])[i] || esc(t)]).filter(([t]) => !inSched.has(t));
+    if (ints.length) h += `<h4 class="lab">What the players said they'd do</h4>${listHTML(ints.map((x) => x[1]))}`;
+    return h || '<p class="muted">Nothing on the record.</p>';
+  }
+
+  function cardHTML(c) {
+    return `<div class="card" id="card:${esc(c.id)}"><h3>${esc(c.title)}</h3><ul>${(c.items || []).map((it) => `<li>${it.mdHtml || esc(it.md)} <span class="src">${esc(it.source)}</span></li>`).join('')}</ul></div>`;
+  }
+  function scenesHTML(rk) {
+    const here = rk.here.length ? rk.here.map(cardHTML).join('')
+      : `<p class="muted">${rk.where ? 'Nothing on the record is here.' : 'The crew stands nowhere the record knows: every card could come to them.'}</p>`;
+    let h = `<div data-cards="here"><h4 class="lab">Here</h4>${here}</div>`;
+    h += `<div data-cards="could"><h4 class="lab">Could come to them</h4>${rk.could.length ? rk.could.map(cardHTML).join('') : '<p class="muted">None.</p>'}</div>`;
+    if (rk.elsewhere.length) {
+      const open = mem.get('fold:rec-else') === '1';
+      h += `<details class="fold" data-cards="elsewhere" data-fold="rec-else" ${open ? 'open' : ''}><summary>Elsewhere (${rk.elsewhere.length})</summary>${rk.elsewhere.map(cardHTML).join('')}</details>`;
+    }
+    return h;
+  }
+  function recordPeopleHTML(rk) {
+    const r = REC();
+    const order = [];
+    const on = new Map();
+    const lead = (r.comingUp && r.comingUp.lead) || null;
+    for (const p of (lead && lead.people) || []) { if (!on.has(p)) { on.set(p, []); order.push(p); } on.get(p).push('Coming up'); }
+    for (const c of [...rk.here, ...rk.could, ...rk.elsewhere]) {
+      for (const p of c.people || []) { if (!on.has(p)) { on.set(p, []); order.push(p); } on.get(p).push(c.title); }
+    }
+    if (!order.length) return '<p class="muted">Nobody on the record\'s cards.</p>';
+    order.sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+    const at = r.peopleAt || {};
+    return `<div class="tw"><table><thead><tr><th>Name</th><th>Where</th><th>On</th></tr></thead><tbody>${order.map((p) => `<tr><td>${face(p)} ${link(p)}</td><td>${at[p] ? link(at[p]) : '<span class="muted">—</span>'}</td><td>${esc([...new Set(on.get(p))].join(' · '))}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  function recordPlacesHTML(rk) {
+    if (!rk.places.length) return `<p class="muted">${rk.where ? 'None on the record.' : 'No place for the crew yet.'}</p>`;
+    const tile = (p) => {
+      const pic = portraitOf(p);
+      const btns = `${placeShowBtns(p)} ${fightAt(p)}`.trim();
+      return `<div class="place"><div class="im">${pic ? `<img src="${esc(picUrl(pic))}" alt="">` : 'no picture yet'}</div><div class="cap">${link(p)}${btns ? ` ${btns}` : ''}</div></div>`;
+    };
+    return `<div class="places">${rk.places.map(tile).join('')}</div>`;
+  }
+  function recordHTML(d) {
+    const r = REC();
+    const rk = ranked(d);
+    let h = '';
+    for (const part of parts) if (part.sheetTop) h += part.sheetTop(d) || '';
+    if (d.orphans.length) h += changedHTML(d);
+    h += `<div class="rtop"><div class="rhead" id="rhead">${esc(r.header || '')}</div>${r.noPlanLine ? `<div class="note">${esc(r.noPlanLine)}</div>` : ''}${titleHTML()}</div>`;
+    h += sec('where', 'Where they are', recordWhereHTML(d));
+    h += sec('coming', 'Coming up', comingHTML());
+    h += sec('scenes', 'Possible scenes', scenesHTML(rk));
+    const bg = r.background || [];
+    const bgOpen = mem.get('fold:rec-bg') === '1';
+    h += `<section class="s" id="background"><details class="fold" data-fold="rec-bg" ${bgOpen ? 'open' : ''}><summary>Background${bg.length ? ` (${bg.length})` : ''}</summary>${bg.length ? `<ul>${bg.map((b) => `<li>${b.mdHtml || esc(b.md)} <span class="src">${esc(b.from || b.source || '')}</span></li>`).join('')}</ul>` : '<p class="muted">None.</p>'}</details></section>`;
+    const lt = r.lastTime || {};
+    const w = r.world || {};
+    const last = (lt.recap ? `<h4 class="lab">Last time${lt.playDate ? `, played ${esc(lt.playDate)}` : ''}</h4>${lt.recapHtml || `<p>${esc(lt.recap)}</p>`}` : '')
+      + (w.md ? `<h4 class="lab">World</h4>${w.mdHtml || `<p>${esc(w.md)}</p>`}` : '');
+    h += sec('last', 'Last time · World', last || '<p class="muted">No record yet.</p>');
+    h += sec('places', 'Places', recordPlacesHTML(rk));
+    h += sec('people', 'People', recordPeopleHTML(rk));
+    h += sec('pcs', 'The PCs', pcsHTML());
+    if (r.leftOut) h += `<p class="note" id="rleft">${esc(r.leftOut)}</p>`;
+    h += sec('end', 'End of the night', endHTML(d));
+    return h;
+  }
+
   function changedHTML(d) {
     const options = (kind) => {
       const out = [];
@@ -845,7 +1226,8 @@
       if (o.kind === 'vitals') {
         const v = o.value;
         const hp = v.hp !== null ? `HP ${v.hp}${v.max !== null ? `/${v.max}` : ''}` : v.max !== null ? `HP max ${v.max}` : '';
-        return `Vitals for ${esc(nameOf(o.note))}${o.copy > 1 ? ` ${o.copy}` : ''}: ${esc([hp, v.conditions].filter(Boolean).join(', '))} (no longer on the end panel)`;
+        const pools = RS.poolWords(G.model, v);
+        return `Vitals for ${esc(nameOf(o.note))}${o.copy > 1 ? ` ${o.copy}` : ''}: ${esc([hp, ...pools, v.conditions].filter(Boolean).join(', '))} (no longer on the end panel)`;
       }
       return `Beat "${esc(o.text || o.key)}": ${esc([].concat(o.value).map((v) => String(v).replace(/^stood: (.*)$/, (x, p) => `${nameOf(p)} stood there`)).join(', '))}`;
     };
@@ -869,19 +1251,37 @@
   function handoutsHTML(list) {
     return `<ul class="pts">${list.map((x) => {
       const on = !!G.state.handouts[x.key];
-      return `<li class="${on ? 'landed' : ''}"><button class="ptb ${on ? 'landed' : ''}" data-hand="${esc(x.key)}" type="button" aria-pressed="${on}" title="${on ? 'Handed over. Click: not handed over' : 'Click: handed over'}">${on ? '✓' : ''}</button><span>${x.nameHtml || esc(x.name)}${x.scene ? ` <span class="muted">(${esc(x.scene)})</span>` : ''} ${x.textHtml || ''}${on ? ' <span class="note">handed over</span>' : ''}</span></li>`;
+      return `<li class="${on ? 'landed' : ''}"><button class="ptb ${on ? 'landed' : ''}" data-hand="${esc(x.key)}" type="button" aria-pressed="${on}" title="${on ? 'Handed over. Click: not handed over' : 'Click: handed over'}">${on ? '✓' : ''}</button><span>${x.nameHtml || esc(x.name)}${x.scene ? ` <span class="muted">(${x.sceneHtml || esc(x.scene)})</span>` : ''} ${x.textHtml || ''}${on ? ' <span class="note">handed over</span>' : ''}</span></li>`;
     }).join('')}</ul>`;
   }
 
-  function pcsHTML() {
-    if (!pcs().length) return '<p class="muted">No party given: start the sheet with <code>gma table</code> to have the PCs on it.</p>';
-    const src = { index: "the session's list", wrapup: "the session's wrap-up", plan: "the Plan's roster", given: 'the active PCs' }[G.model.partyFrom];
-    return `${src ? `<p class="muted">This session's party, from ${src}.</p>` : ''}<div class="tw"><table><thead><tr><th>PC</th><th>This session</th></tr></thead><tbody>${pcs().map((p) => `<tr><td style="white-space:nowrap">${face(p.note)} ${link(p.note, p.name)}<div class="note">${esc(p.player || '')}${p.role ? ` · ${esc(p.role)}` : ''} · AC ${esc(p.ac ?? '?')} · HP ${esc(p.hpNow ?? '?')}/${esc(p.hpMax ?? '?')} · Init ${p.init == null ? '?' : (p.init >= 0 ? '+' : '') + esc(p.init)}</div></td>
-      <td>${p.moment ? `<b>Moment:</b> ${esc(p.moment)}<br>` : ''}${p.touch ? `<span class="muted">Touchpoint:</span> ${esc(p.touch)}<br>` : ''}${p.arc ? `<span class="muted">Arc:</span> ${esc(p.arc)}` : ''}${p.thread ? `<br><span class="muted">Thread:</span> ${esc(p.thread)}` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  // The rules of the system, as the end panel and the PCs table read them
+  const endRules = () => {
+    const r = (G.model && G.model.rules) || {};
+    // a model with no rules is D&D's, as gm-fight.js reads it
+    return { toggles: r.toggles || { longRest: true }, words: { longRest: FM.DND_LONG_REST, ...(r.words || {}) } };
+  };
+  // A PC's figures in the system's own words (rules.words.pcLine): `HP 11/11 · MP 12`; a missing figure is `?`
+  function pcLine(p) {
+    const fig = (v, signed) => (v === null || v === undefined || v === '' ? '?' : (signed && Number(v) >= 0 ? '+' : '') + v);
+    return (endRules().words.pcLine || []).map((c) => `${esc(c.word)} ${esc(fig(p[c.now], c.signed))}${c.max ? `/${esc(fig(p[c.max]))}` : ''}`).join(' · ');
   }
 
+  // a field the server rendered (present.js `fHtml`), else its words escaped
+  const md = (o, f) => (typeof o[`${f}Html`] === 'string' ? o[`${f}Html`] : esc(o[f]));
+  function pcsHTML() {
+    if (!pcs().length) return '<p class="muted">No party given: start the sheet with <code>gma table</code> to have the PCs on it.</p>';
+    const src = { index: "the session's list", wrapup: REC() ? 'the last Wrap-Up' : "the session's wrap-up", plan: "the Plan's roster", given: 'the active PCs' }[G.model.partyFrom];
+    return `${src ? `<p class="muted">This session's party, from ${src}.</p>` : ''}<div class="tw"><table><thead><tr><th>PC</th><th>This session</th></tr></thead><tbody>${pcs().map((p) => `<tr><td style="white-space:nowrap">${face(p.note)} ${link(p.note, nameOf(p.note))}<div class="note">${esc(p.player || '')}${p.role ? ` · ${esc(p.role)}` : ''} · ${pcLine(p)}</div></td>
+      <td>${p.moment ? `<b>Moment:</b> ${md(p, 'moment')}<br>` : ''}${p.touch ? `<span class="muted">Touchpoint:</span> ${md(p, 'touch')}<br>` : ''}${p.arc ? `<span class="muted">Arc:</span> ${md(p, 'arc')}` : ''}${p.thread ? `<br><span class="muted">Thread:</span> ${md(p, 'thread')}` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+
+  // A point's box (and its words) marks it landed, and any mark goes back with one click (audit S7); missed and
+  // overtaken have a small button each, and a second click on the same one clears it.
   const PT = { '': '', landed: '✓', missed: '✗', overtaken: '⊘' };
-  const PT_TITLE = { '': 'Not marked. Click: landed ✓', landed: 'Landed ✓. Click: tried and missed ✗', missed: 'Tried and missed ✗. Click: overtaken ⊘', overtaken: 'Overtaken ⊘. Click: clear' };
+  const PT_TITLE = { '': 'Not marked. Click: landed ✓', landed: 'Landed ✓. Click: clear', missed: 'Tried and missed ✗. Click: clear', overtaken: 'Overtaken ⊘. Click: clear' };
+  const PT_ALT = [['missed', '✗', 'Tried and missed'], ['overtaken', '⊘', 'Overtaken']];
+  const ptAltHTML = (p, b, st) => `<span class="ptalt">${PT_ALT.map(([m, sym, words]) => `<button type="button" class="mini ${st === m ? 'on' : ''}" data-ptalt="${m}" data-ptkey="${esc(p.key)}" data-ptfocus="${esc(`${p.key}:${m}`)}" data-beat="${esc(b.key)}" aria-pressed="${st === m}" title="${st === m ? `${words} ${sym}. Click: clear` : `${words} ${sym}`}" aria-label="${words}">${sym}</button>`).join('')}</span>`;
 
   function beatHTML(b, d) {
     const lbl = b.contingency ? 'If triggered' : b.newPlace ? 'New place (typed tonight)' : b.placeBeat ? 'Place' : b.impro ? 'Improvised' : (b.place ? esc(nameOf(b.place)) : esc(b.placeText || ''));
@@ -920,7 +1320,7 @@
     if ((b.points || []).length) {
       h += `<h4 class="lab">Points to land</h4><ul class="pts">${b.points.map((p) => {
         const st = (G.state.points[p.key] && G.state.points[p.key].mark) || '';
-        return `<li class="${st}"><button class="ptb ${st}" data-pt="${esc(p.key)}" data-beat="${esc(b.key)}" type="button" title="${PT_TITLE[st]}" aria-label="${esc(PT_TITLE[st])}">${PT[st]}</button><span class="pt-t">${p.textHtml || esc(p.text)}</span></li>`;
+        return `<li class="${st}"><button class="ptb ${st}" data-pt="${esc(p.key)}" data-beat="${esc(b.key)}" type="button" title="${esc(PT_TITLE[st])}" aria-label="${esc(PT_TITLE[st])}">${PT[st]}</button><span class="pt-t">${p.textHtml || esc(p.text)}</span>${ptAltHTML(p, b, st)}</li>`;
       }).join('')}</ul>`;
     }
     // 3 Who's here
@@ -945,7 +1345,7 @@
     // 7 The jot box and this beat's jots
     const js = G.state.jots.filter((j) => j.beat === b.key);
     h += `<ul class="jots">${js.map((j) => `<li><span class="tm">${esc(hhmm(j.at))}</span><span>${esc(j.text)}</span>${armBtn(`unjot:${j.id}`, '✕', `data-unjot="${esc(j.id)}" class="mini"`, 'Delete this jot')}</li>`).join('')}</ul>`;
-    h += `<div class="jot"><input data-jot="${esc(b.key)}" placeholder="Jot what happened (Enter)" aria-label="Jot a line for ${esc(b.title)}" autocomplete="off"></div></div>`;
+    h += `<div class="jot"><input data-jot="${esc(b.key)}" placeholder="Jot what happened (Enter)" aria-label="Jot a line for ${esc(b.title)}" autocomplete="off"><span class="noted" data-noted="${esc(b.key)}" role="status">${esc(notedText(b.key))}</span></div></div>`;
     return h;
   }
 
@@ -968,10 +1368,43 @@
     return `<button type="button" data-show="${esc(p)}" data-group="${esc(group)}" title="Show ${esc(name)} on the players' screen (${esc(groupLabel(group))})">Show</button>`;
   }
   // Show for a place or a map: it goes behind the group's panel. Shown already: the click puts the group's own place back.
-  function backdropBtn(p, group, attr) {
+  function backdropBtn(p, group, attr, label = 'Show') {
     if (!group) return '';
     const on = panelOf(group).backdrop === p;
-    return `<button type="button" ${attr}="${esc(p)}" data-group="${esc(group)}" class="${on ? 'on' : ''}" aria-pressed="${on}" title="${on ? 'Behind the panel now. Click: back to the group\'s own place' : `Show behind the players' panel (${esc(groupLabel(group))})`}">${on ? 'Shown ✓' : 'Show'}</button>`;
+    return `<button type="button" ${attr}="${esc(p)}" data-group="${esc(group)}" class="${on ? 'on' : ''}" aria-pressed="${on}" title="${on ? 'Behind the panel now. Click: back to the group\'s own place' : `Show behind the players' panel (${esc(groupLabel(group))})`}">${on ? 'Behind ✓' : esc(label)}</button>`;
+  }
+  // A place's own panel on the players' screen (#914): its Plan beat or hub spot when the Plan has one, else its place
+  // beat (the reader's key, as Move them and Fight here use).
+  function placePanelKey(p) {
+    const plan = RS.planTarget(G.model, G.state, p);
+    if (plan) return plan.spot || plan.beat;
+    return (G.model.placeKeys || {})[p] || null;
+  }
+  // A place's Show (#914): up on the players' screen as its own panel, beside the ones already there; once up, ✕ takes
+  // a panel the GM opened off again. "Behind" is the old way: the place behind the focused panel, which moves nobody.
+  function placeShowBtns(p) {
+    const key = placePanelKey(p);
+    const ps = panels();
+    const mine = ps.find((g) => g.key === key || groupPlaceNote(g) === p);
+    let h = '';
+    if (mine) {
+      const inFight = Boolean(G.state.fight && (G.state.fight.groups || []).includes(mine.key));
+      h += panelOf(mine.key).open === true && !mine.pcs.length && !inFight
+        ? `<button type="button" class="on" data-pclose="${esc(mine.key)}" aria-pressed="true" title="On the players' screen as its own panel. Click: take it off">On screen ✓</button>`
+        : '<span class="note">on the players\' screen</span>';
+    } else if (key) h += `<button type="button" data-pshowplace="${esc(p)}" title="Put this place up on the players' screen as its own panel, beside the others">Show</button>`;
+    const f = focusedGroup(ps);
+    if (f && (!mine || mine.key !== f)) h += ` ${backdropBtn(p, f, 'data-dshow', 'Behind')}`;
+    return h;
+  }
+  function openPlacePanel(p) {
+    const key = placePanelKey(p);
+    if (!key) return;
+    const plan = RS.planTarget(G.model, G.state, p);
+    if (!plan && !D().beats.some((b) => b.key === key)) act({ type: 'improvise', key, title: nameOf(p), place: p, quiet: true });
+    // focus first, so the redraw after openPanel marks the new panel as Show's destination
+    touch(key);
+    act({ type: 'openPanel', group: key, place: p });
   }
 
   // A two-click button: the first click arms it (3 s), the second does it.
@@ -1033,8 +1466,9 @@
     }).join('')}</ul>`;
   }
 
+  // People, A to Z (audit S3): a person is looked up by name, not by where the Plan first named them
   function peopleHTML(d) {
-    const list = G.model.people || [];
+    const list = (G.model.people || []).slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
     if (!list.length) return '<p class="muted">None listed.</p>';
     return `<div class="tw"><table><thead><tr><th>Name</th><th>Play as</th><th>Wants</th><th>Right now</th></tr></thead><tbody>${list.map((p) => {
       const um = p.note ? unmaskOf(p.note) : null;
@@ -1047,7 +1481,8 @@
   function placesHTML() {
     const tile = (p) => {
       const pic = portraitOf(p);
-      const btns = parts.map((x) => (x.placeButtons && x.placeButtons(p)) || '').join('');
+      const own = (G.model.mapNotes || {})[p] ? '' : placeShowBtns(p);
+      const btns = `${own} ${parts.map((x) => (x.placeButtons && x.placeButtons(p)) || '').join('')}`.trim();
       return `<div class="place"><div class="im">${pic ? `<img src="${esc(picUrl(pic))}" alt="">` : 'no picture yet'}</div><div class="cap">${link(p)}${btns ? ` ${btns}` : ''}</div></div>`;
     };
     const places = G.model.places || [];
@@ -1071,19 +1506,59 @@
     if (w.status === 'off') return 'off-screen';
     return w.title || '';
   };
+  // The vitals columns after Who: the system's, from the ontology (model.rules.vitals; the reader gives D&D's for a
+  // vault with no system of its own).
+  const vitalColumns = () => RS.vitalColumns(G.model);
   function endHTML(d) {
-    let h = '<p class="note">Prefilled from the sheet. Change anything after rests: only a row you change, or a long rest, goes into the record.</p>';
+    let h = `<p class="note">Prefilled from the sheet. Change anything after rests: only a row you change${endRules().toggles.longRest ? ', or a long rest,' : ''} goes into the record.</p>`;
     if (pcs().length) {
       h += `<h4 class="lab">Where everyone ended</h4><table class="where"><tbody>${d.whereEnded.map((w) => `<tr><td style="width:12rem">${face(w.pc)} ${esc(w.name)}</td><td><input data-where="${esc(w.pc)}" value="${esc(w.text || whereText(w))}" data-default="${esc(whereText(w))}" aria-label="Where ${esc(w.name)} ended"></td></tr>`).join('')}</tbody></table>`;
     }
     if (d.vitals.length) {
-      h += `<h4 class="lab">Vitals</h4><div class="tw"><table class="vt"><thead><tr><th>Who</th><th>HP</th><th>Max</th><th>Conditions</th><th></th></tr></thead><tbody>${d.vitals.map((v) => {
-        const recorded = v.set || v.rest;
-        return `<tr><td>${esc(v.name)}${v.ally ? ' <span class="note">ally</span>' : ''}</td><td><input data-vhp="${esc(v.rowId)}" value="${esc(v.hp ?? '')}" inputmode="numeric" aria-label="${esc(v.name)} HP now"></td><td>${esc(v.max ?? '?')}</td><td><input class="c" data-vcond="${esc(v.rowId)}" value="${esc(v.conditions || '')}" placeholder="conditions that carry" aria-label="${esc(v.name)} conditions"></td><td>${recorded ? '<span class="rec">recorded</span>' : ''}</td></tr>`;
-      }).join('')}</tbody></table></div>`;
-      h += `<p><button id="longRest" type="button" class="${G.state.end.longRest ? 'on' : ''}" aria-pressed="${!!G.state.end.longRest}">${G.state.end.longRest ? 'Long rest taken ✓ (click to undo)' : 'Long rest: everyone to full'}</button></p>`;
+      // the system's vitals columns (model.rules.vitals). D&D's (HP and Conditions) are one line a row, as before 6b: HP,
+      // Max, Conditions. A system with pools (CoC's MP, SAN and Luck, GURPS's FP) gives each row two lines, so the
+      // table fits the sheet's column at 1100 wide: the figures, each with its max beside it, then Conditions under them
+      const cols = vitalColumns();
+      const nums = cols.filter((c) => c.field !== 'conditions');
+      const hasCond = cols.some((c) => c.field === 'conditions');
+      const pooled = nums.some((c) => c.field !== 'hp');
+      // a refused figure stands until the saved one changes by another route (`pruneBadVitals`, on every update)
+      const bad = (v, field) => G.ui.badVital[`${v.rowId}|${field}`];
+      // a figure refused (over the sheet's max, or below 0): kept as typed, marked, never saved
+      const box = (v, field, attrs, label) => {
+        const b = bad(v, field);
+        const val = b ? b.text : (v[field] ?? '');
+        return `<input ${attrs} value="${esc(val)}" inputmode="numeric" aria-label="${esc(label)}"${b ? ` aria-invalid="true" title="${esc(b.why)}"` : ''}>`;
+      };
+      const numBox = (v, c) => (c.field === 'hp' ? box(v, 'hp', `data-vhp="${esc(v.rowId)}"`, `${v.name} HP now`)
+        : box(v, c.field, `data-vkey="${esc(`${v.rowId}|${c.field}`)}"`, `${v.name} ${c.column} now`));
+      const condBox = (v) => `<input class="c" data-vcond="${esc(v.rowId)}" value="${esc(v.conditions || '')}" placeholder="conditions that carry" aria-label="${esc(v.name)} conditions">`;
+      const who = (v) => `${esc(v.name)}${v.ally ? ' <span class="note">ally</span>' : ''}`;
+      const rec = (v) => (v.set || v.rest ? '<span class="rec">recorded</span>' : '');
+      let table;
+      if (!pooled) {
+        const head = cols.map((c) => (c.field === 'hp' ? `<th>${esc(c.column)}</th><th>Max</th>` : `<th>${esc(c.column)}</th>`)).join('');
+        table = `<table class="vt"><thead><tr><th>Who</th>${head}<th></th></tr></thead><tbody>${d.vitals.map((v) => `<tr><td>${who(v)}</td>${cols.map((c) => (c.field === 'hp'
+          ? `<td>${numBox(v, c)}</td><td>${esc(v.max ?? '?')}</td>` : `<td>${condBox(v)}</td>`)).join('')}<td>${rec(v)}</td></tr>`).join('')}</tbody></table>`;
+      } else {
+        const maxOf = (v, c) => (c.shape === 'current/max' && c.max ? v[c.max] : null);
+        const cell = (v, c) => {
+          // Luck is a PC's alone
+          if (c.pcs_only && v.ally) return '<td></td>';
+          const max = maxOf(v, c);
+          return `<td>${numBox(v, c)}${max !== null && max !== undefined ? `<span class="of">/ ${esc(max)}</span>` : ''}</td>`;
+        };
+        table = `<table class="vt pools"><thead><tr><th>Who</th>${nums.map((c) => `<th>${esc(c.column)}</th>`).join('')}</tr></thead><tbody>${d.vitals.map((v) => {
+          const why = nums.filter((c) => bad(v, c.field)).map((c) => `<span class="badnum">${esc(c.column)} ${esc(bad(v, c.field).text)}: ${esc(bad(v, c.field).why)}</span>`).join('');
+          return `<tr class="vn"><td${hasCond ? ' rowspan="2"' : ''}>${who(v)}${rec(v) ? `<br>${rec(v)}` : ''}</td>${nums.map((c) => cell(v, c)).join('')}</tr>`
+            + (hasCond ? `<tr class="vc"><td colspan="${nums.length}">${why}${condBox(v)}</td></tr>` : '');
+        }).join('')}</tbody></table>`;
+      }
+      h += `<h4 class="lab">Vitals</h4><div class="tw">${table}</div>`;
+      // the rest button is a D&D thing: only a system whose toggles have it, in its own words
+      if (endRules().toggles.longRest) h += `<p><button id="longRest" type="button" class="${G.state.end.longRest ? 'on' : ''}" aria-pressed="${!!G.state.end.longRest}">${G.state.end.longRest ? 'Long rest taken ✓ (click to undo)' : esc(endRules().words.longRest)}</button></p>`;
     }
-    h += `<h4 class="lab"><label for="advance">Advancement</label></h4><textarea id="advance" placeholder="One line each, e.g. level 6 for the dragon (milestone)">${esc(G.state.end.advancement || '')}</textarea>`;
+    h += `<h4 class="lab"><label for="advance">Advancement</label></h4><textarea id="advance" placeholder="${esc(endRules().words.advancement || '')}">${esc(G.state.end.advancement || '')}</textarea>`;
     h += `<p><button id="copyRecord" class="primary" type="button">Copy the Table Log</button> <span class="note" id="copyMsg">${esc(G.ui.copyMsg)}</span></p>`;
     if (G.ui.record) h += `<pre class="notes" id="recordText">${esc(G.ui.record)}</pre>`;
     return h;
@@ -1120,7 +1595,7 @@
     }
     if (side.classList.contains('part') || !$('#pvctl')) {
       side.classList.remove('part');
-      side.innerHTML = '<div id="pvctl" class="pvctl"></div>';
+      side.innerHTML = '<button type="button" class="sidestrip" id="sideOpen" title="Open the players\' column" aria-label="Open the players\' column"><span aria-hidden="true">⟨</span><span class="vtitle">Players\' screen</span></button><div id="pvctl" class="pvctl"></div>';
     }
     $('#pvctl').innerHTML = previewControls(d);
   }
@@ -1129,18 +1604,22 @@
   const pvbox = document.createElement('div');
   pvbox.id = 'pvbox';
   pvbox.className = 'pvw';
-  pvbox.innerHTML = '<div class="pvh"><b>Players\' screen</b><button type="button" id="playersBtn2" class="mini" title="Open the players\' window">Open</button><button type="button" id="pvToggle" class="mini" aria-controls="pv"></button></div><div id="pv" class="pv"></div>';
+  pvbox.innerHTML = '<div class="pvh"><b>Players\' screen</b><button type="button" id="playersBtn2" class="mini" title="Open the players\' window">Open</button><button type="button" id="pvToggle" class="mini" aria-controls="pv"></button><button type="button" id="sideFold" class="mini" title="Fold the players\' column to a thin strip: the sheet takes the room">Fold ⟩</button></div><div id="pv" class="pv"></div>';
   const pvHost = pvbox.querySelector('#pv');
   // Under the preview: each panel's Shown backdrop, with a way back to the group's own place.
   function previewControls(d) {
-    const gs = groups();
-    if (!gs.length) return '<p class="note">No PC is at a beat yet: the players see the campaign\'s name.</p>';
+    const gs = panels();
+    if (!gs.length) return `<p class="note">${REC() ? 'Nobody is placed yet' : 'No PC is at a beat yet'}: the players see the campaign's name.</p>`;
     const f = focusedGroup(gs);
     return `<ul class="pvlist">${gs.map((g) => {
       const pn = panelOf(g.key);
       const typed = pn.backdrop ? G.state.improvised.find((i) => i.key === pn.backdrop && i.newPlace) : null;
       const back = pn.backdrop ? ` · <span class="muted">behind:</span> ${esc(typed ? typed.title : showableMaps().includes(pn.backdrop) ? mapName(pn.backdrop) : nameOf(pn.backdrop))} <button type="button" class="mini" data-unback="${esc(g.key)}" title="Back to the group's own place">✕</button>` : '';
-      return `<li class="${g.key === f ? 'focus' : ''}"><a class="lk" data-pgroup="${esc(g.key)}" title="Show goes to this panel">${esc(groupLabel(g.key, d))}</a>${g.key === f ? ' <span class="note">· Show goes here</span>' : ''}${back}</li>`;
+      // a place up by itself says so, and it, or a panel held open after its PCs left, comes off with ✕ (#914)
+      const alone = !g.pcs.length ? ' <span class="note">· nobody here yet</span>' : '';
+      const inFight = Boolean(G.state.fight && (G.state.fight.groups || []).includes(g.key));
+      const close = pn.open === true ? (inFight ? ' <span class="note">· in the fight</span>' : ` <button type="button" class="mini" data-pclose="${esc(g.key)}" title="Take this panel off the players' screen">✕</button>`) : '';
+      return `<li class="${g.key === f ? 'focus' : ''}"><a class="lk" data-pgroup="${esc(g.key)}" title="Show goes to this panel">${esc(groupLabel(g.key, d))}</a>${alone}${g.key === f ? ' <span class="note">· Show goes here</span>' : ''}${back}${close}</li>`;
     }).join('')}</ul>`;
   }
   // The notes behind a view panel's people, as forPlayers keeps them: the panel's own list, people only, once each.
@@ -1175,12 +1654,12 @@
     host.style.height = `${Math.round(hgt * PV_SCALE)}px`;
     root.innerHTML = `<link rel="stylesheet" href="/players/players.css"><style>${PV_CSS}</style><div class="pvbox" style="width:${w}px;height:${hgt}px">${R.renderPlayers(view)}</div>`;
     // a ✕ on each person, when the panel's people line up with the state's (else the view is a step behind)
-    const gs = groups();
-    const panels = root.querySelectorAll('.panel');
-    if (panels.length !== gs.length) return;
+    const gs = panels();
+    const drawn = root.querySelectorAll('.panel');
+    if (drawn.length !== gs.length) return;
     gs.forEach((g, i) => {
       const notes = panelPeople(g.key);
-      const tiles = panels[i].querySelectorAll('.ppl .tile');
+      const tiles = drawn[i].querySelectorAll('.ppl .tile');
       if (tiles.length !== notes.length) return;
       tiles.forEach((t, j) => {
         const id = `unshow:${g.key}|${notes[j]}`;
@@ -1213,6 +1692,116 @@
     probe();
   }
 
+  // ------------------------------------------------------------------ the find box (audit S3, P3, P4)
+  // One box over the vault's people and places, at the top of the rail on both sheets: near matches (case and accents
+  // never matter, a word's start finds it: "salt" is The Salt Inn), each hit labelled by kind. The arrows move through the
+  // hits, Enter opens the one picked (the first, unless the arrows moved) in the drawer, a click on a hit does too, Esc
+  // closes the list. Made once, like the preview's box, so a redraw never takes the words being typed.
+  const KIND = { npc: 'person', creature: 'creature', pc: 'PC', location: 'place' };
+  const findbox = document.createElement('div');
+  findbox.className = 'findw';
+  findbox.innerHTML = '<input id="find" type="search" placeholder="Find a person or place (/)" aria-label="Find a person or place" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="findHits"><div class="findhits" id="findHits" role="listbox"></div><span class="warn findsay" id="findSay" role="status"></span>';
+  const findInput = findbox.querySelector('#find');
+  const findList = findbox.querySelector('#findHits');
+  const findSay = findbox.querySelector('#findSay');
+  const find = { hits: [], sel: 0 };
+  function findables() {
+    const out = [];
+    const seen = new Set();
+    for (const c of G.model.cast || []) {
+      if (!c.note || seen.has(c.note)) continue;
+      seen.add(c.note);
+      out.push({ note: c.note, name: nameOf(c.note), aliases: c.aliases || [], gmAliases: c.gmAliases || [], kind: KIND[c.type] || 'person' });
+    }
+    for (const p of knownPlaces()) if (!seen.has(p.note)) { seen.add(p.note); out.push({ note: p.note, name: p.name, aliases: p.aliases, kind: 'place' }); }
+    return out;
+  }
+  function drawFind() {
+    findList.innerHTML = find.hits.map((h, i) => `<button type="button" role="option" id="findHit${i}" class="${i === find.sel ? 'sel' : ''}" aria-selected="${i === find.sel}" data-findhit="${i}"><span class="n">${esc(h.name)}</span> <span class="k">${esc(h.kind)}</span></button>`).join('');
+    findInput.setAttribute('aria-expanded', String(find.hits.length > 0));
+    if (find.hits.length) findInput.setAttribute('aria-activedescendant', `findHit${find.sel}`); else findInput.removeAttribute('aria-activedescendant');
+  }
+  function findType() {
+    find.hits = G.model ? RS.castSearch(findables(), findInput.value, 8) : [];
+    find.sel = 0;
+    find.moved = false;
+    drawFind();
+  }
+  function findClose() { find.hits = []; find.sel = 0; drawFind(); }
+  function findOpen(i) {
+    const h = find.hits[i];
+    if (!h) return;
+    findInput.value = '';
+    findClose();
+    openNote(h.note);
+  }
+  findInput.addEventListener('input', () => { findSay.textContent = ''; findType(); });
+  findInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      if (!find.hits.length) { if (findInput.value.trim()) findType(); ev.preventDefault(); return; }
+      const n = find.hits.length;
+      find.sel = (find.sel + (ev.key === 'ArrowDown' ? 1 : n - 1)) % n;
+      find.moved = true;
+      drawFind();
+      ev.preventDefault();
+      return;
+    }
+    if (ev.key === 'Enter' && !ev.isComposing) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!find.hits.length && findInput.value.trim()) findType();
+      // nothing to open: said beside the box, as Move them says an empty Enter (fix round 1)
+      if (!find.hits.length) { findSay.textContent = findInput.value.trim() ? 'Nothing matches' : ''; return; }
+      // one rule with the Add box and Move them (PRENTICE review 7, FM.enterChoice): Enter alone opens a hit its words
+      // truly name (a word start of the name, a whole alias, a near typo), never one by words inside an alias; an arrow
+      // or a click picks any hit
+      if (!find.moved) {
+        const pick = FM ? FM.enterChoice(findables(), findInput.value, RS.castSearch) : null;
+        const at = pick ? find.hits.findIndex((h) => h.note === pick.note) : -1;
+        if (at < 0) { findSay.textContent = 'Pick one from the list (arrows, then Enter)'; return; }
+        findOpen(at);
+        return;
+      }
+      findOpen(find.sel);
+      return;
+    }
+    if (ev.key === 'Escape' && find.hits.length) { findClose(); ev.preventDefault(); ev.stopPropagation(); }
+  });
+  findInput.addEventListener('focus', () => { if (findInput.value.trim() && !find.hits.length) findType(); });
+  findList.addEventListener('click', (ev) => {
+    const b = ev.target.closest && ev.target.closest('[data-findhit]');
+    if (b) findOpen(Number(b.dataset.findhit));
+  });
+  // a press outside the box closes its list (the press goes on to do what it says)
+  document.addEventListener('pointerdown', (ev) => { if (find.hits.length && !findbox.contains(ev.target)) findClose(); }, true);
+  // Under the rail's heading; in one column (1000 wide and under, no rail) at the top of the sheet (fix round 2)
+  // In a fight whose rail is folded and has no room to open beside the open pane, "/" puts the box atop the pane instead
+  // (Task 12): opening the rail would fold the pane. It goes back under the rail's heading once the GM leaves it.
+  let findInPane = false;
+  function placeFind() {
+    if (window.innerWidth <= NARROW) {
+      const sheet = $('#sheet');
+      if (sheet && sheet.firstChild !== findbox) sheet.insertBefore(findbox, sheet.firstChild);
+      return;
+    }
+    if (findInPane && fightLayout() && !G.lay.pane) {
+      const bar = $('#sheet > .rbar');
+      if (bar && bar.nextSibling !== findbox) bar.after(findbox);
+      if (bar) return;
+    }
+    findInPane = false;
+    const head = $('#rail .rhd');
+    if (head && head.nextSibling !== findbox) head.after(findbox);
+  }
+  window.addEventListener('resize', () => { if (G.model && G.state) placeFind(); });
+  // checked once the redraw that may have moved the box has put the focus back
+  findbox.addEventListener('focusout', () => {
+    if (!findInPane) return;
+    setTimeout(() => { if (findInPane && !findbox.contains(document.activeElement)) { findInPane = false; placeFind(); } }, 0);
+  });
+  // whether the rail opens in this fight without folding the open pane: the room applyLayout asks for
+  const railFitsBesidePane = () => RAIL_W + G.om + GRIP_W + (opened.pane ? PANE_LEAST : RIGHT_MIN) <= appW();
+
   // ------------------------------------------------------------------ the drawer
   async function openNote(p) {
     let n;
@@ -1235,7 +1824,7 @@
     let h = '';
     const isPlace = String(n.type || '').toLowerCase() === 'location';
     if (showableMaps().includes(p) || isPlace) {
-      h = backdropBtn(p, group, 'data-dshow');
+      h = isPlace && placePanelKey(p) ? placeShowBtns(p) : backdropBtn(p, group, 'data-dshow');
       // any place in the vault, not only the Plan's: a part's buttons for it (Fight here)
       if (isPlace && (G.model.placeKeys || {})[p]) h += parts.map((x) => (x.placeButtons && x.placeButtons(p)) || '').join('');
     } else if (showablePerson(p)) {
@@ -1258,17 +1847,54 @@
     dr.focus({ preventScroll: true });
   }
   const closeDrawer = () => { $('#drawer').classList.remove('open'); G.drawerNote = null; };
+  // A press anywhere outside the drawer closes it (audit S8), and the press goes on to do what it says. A note's link
+  // opens that note instead, and the prep notes' button its own list.
+  document.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || !$('#drawer').classList.contains('open')) return;
+    const t = ev.target;
+    if (t && t.closest && t.closest('#drawer, a[data-note], #warnBtn, dialog')) return;
+    closeDrawer();
+  }, true);
 
   // ------------------------------------------------------------------ actions from the page
   const beatOfKey = (key) => D().beats.find((b) => b.key === key) || null;
   const titleOfKey = (key) => { const b = beatOfKey(key); return b ? b.title : ''; };
 
-  function jot(beat, text) {
+  // A jot says "Noted under <beat or place>" beside the box it came from for 3 s (`box`: 'hjot', the header's, or a
+  // beat's key), and never scrolls the page (audit S4, fix round 1 ruling). With no beat in play it is the night's.
+  function jot(beat, text, box) {
     const t = String(text || '').trim();
     if (!t) return;
     if (beat) G.ui.focus = beat;
+    G.ui.noted = { box: box || 'hjot', at: Date.now(), under: beat ? titleOfKey(beat) || 'the night' : 'the night' };
+    clearTimeout(jot.timer);
+    jot.timer = setTimeout(clearNoted, 3000);
     act({ type: 'jot', beat: beat || null, text: t, title: beat ? titleOfKey(beat) : undefined });
+    showNoted();
   }
+  const notedNow = (box) => Boolean(G.ui.noted) && G.ui.noted.box === box && Date.now() - G.ui.noted.at < 3000;
+  const notedText = (box) => (notedNow(box) ? `Noted under ${G.ui.noted.under}` : '');
+  function showNoted() {
+    const h = $('#hnoted');
+    if (h) h.textContent = notedText('hjot');
+    document.querySelectorAll('[data-noted]').forEach((e) => { e.textContent = notedText(e.dataset.noted); });
+  }
+  function clearNoted() { G.ui.noted = null; showNoted(); }
+  // Typing in the header's Jot box scrolled the page about 44 px: `html`'s scroll-padding-top (gm.css, so Tab lands
+  // below the sticky header) covers the header itself, and the browser scrolls to bring the caret out of that band. A
+  // scroll-margin on the box does not cancel it (tried, Task 9 fix round 2), so the page is put back after each input,
+  // unless the GM scrolled meanwhile (the wheel, a touch, a scroll key).
+  (() => {
+    const box = $('#hjot');
+    if (!box) return;
+    let y = null;
+    box.addEventListener('beforeinput', () => { y = window.scrollY; });
+    box.addEventListener('input', () => { if (y !== null && window.scrollY !== y) window.scrollTo(window.scrollX, y); y = null; });
+    const drop = () => { y = null; };
+    window.addEventListener('wheel', drop, { passive: true, capture: true });
+    window.addEventListener('touchmove', drop, { passive: true, capture: true });
+    box.addEventListener('keydown', (ev) => { if (/^(PageUp|PageDown|Home|End|ArrowUp|ArrowDown)$/.test(ev.key)) drop(); });
+  })();
 
   function bring(beat, p) {
     const b = beatOfKey(beat);
@@ -1340,53 +1966,73 @@
   const PV_BESIDE_MIN = 300;
   const GRIP_TRAVEL = 120; // the grip hides with less travel than this
   const NARROW = 1000; // at this width and under, one column (gm.css)
+  // Out of a fight the players' column folds and drags the same way (audit S2): `sideFolded` is the GM's fold, null
+  // until the GM sets one (then the page folds it itself where the sheet would be short), and `sw` its width.
+  const SIDE_MIN = 300;
+  const SHEET_FLOOR = 560; // the sheet's least beside the players' column, out of a fight
+  const sideDefault = () => (window.innerWidth >= 1800 ? 560 : 400);
   const L = (() => {
-    const out = { railFolded: false, railFoldedFight: false, folded: false, rw: null, pv: false };
+    const out = { railFolded: false, railFoldedFight: false, folded: false, rw: null, pv: false, sideFolded: null, sw: null };
     try {
       const v = JSON.parse(window.localStorage.getItem(LKEY));
       if (v && typeof v === 'object') {
-        for (const k of ['railFolded', 'railFoldedFight', 'folded', 'pv']) if (typeof v[k] === 'boolean') out[k] = v[k];
-        if (typeof v.rw === 'number' && Number.isFinite(v.rw)) out.rw = v.rw;
+        for (const k of ['railFolded', 'railFoldedFight', 'folded', 'pv', 'sideFolded']) if (typeof v[k] === 'boolean') out[k] = v[k];
+        for (const k of ['rw', 'sw']) if (typeof v[k] === 'number' && Number.isFinite(v[k])) out[k] = v[k];
       }
     } catch (e) { /* nothing kept, or no storage */ }
-    out.auto = { rail: false, pane: false };
+    out.auto = { rail: false, pane: false, side: false };
     return out;
   })();
-  // `opened`: a GM click opened an auto-folded column (and `paneW`, the width that pane got where 320 px did not
-  // fit); `held`: the folds the page made, which last until the next window resize, whatever the GM does with
-  // the other column (ruling R5, fix round 1). Opening a column by hand lets its own fold go.
-  const opened = { rail: false, pane: false, paneW: null };
+  // `opened`: in a fight, a column the GM opened, or one that was open when he opened the other (and `paneW`, the width
+  // that pane got where 320 px did not fit; `last`, the one opened last); `held`: the folds the page made, which last
+  // until the next window resize, whatever the GM does with the other column (ruling R5, fix round 1). Opening a column
+  // by hand lets its own fold go, and never folds the other (#897 g): where it cannot fit beside the order, it opens
+  // over the order's side (`G.lay.over`), and its own Fold closes it.
+  const opened = { rail: false, pane: false, paneW: null, last: null };
   const held = { rail: false, pane: false };
-  const forget = () => { opened.rail = false; opened.pane = false; opened.paneW = null; held.rail = false; held.pane = false; };
+  const forget = () => { opened.rail = false; opened.pane = false; opened.paneW = null; opened.last = null; held.rail = false; held.pane = false; };
   function saveLayout() {
-    try { window.localStorage.setItem(LKEY, JSON.stringify({ railFolded: L.railFolded, railFoldedFight: L.railFoldedFight, folded: L.folded, rw: L.rw, pv: L.pv })); } catch (e) { /* not kept */ }
+    try { window.localStorage.setItem(LKEY, JSON.stringify({ railFolded: L.railFolded, railFoldedFight: L.railFoldedFight, folded: L.folded, rw: L.rw, pv: L.pv, sideFolded: L.sideFolded, sw: L.sw })); } catch (e) { /* not kept */ }
   }
-  G.lay = { rail: false, pane: false };
+  G.lay = { rail: false, pane: false, over: { rail: false, pane: false } };
   G.om = ORDER_FLOOR;
   const fightLayout = () => Boolean(G.pane) && window.innerWidth > NARROW;
   // The order's least width: its widest row with every item as tight as it goes (a chip at its 2.4 rem, the name
   // whole up to 14 rem), plus the order box's padding, the scroll box's gutter and the column's border. Never under 560.
-  function orderMin() {
+  function orderMin(d) {
     const ol = document.querySelector('#side ol.to');
     const fo = ol && ol.closest('.fo');
     if (!ol || !fo) return ORDER_FLOOR;
     ol.classList.add('measure');
+    // the rows a part measures with as well (gm-fight.js measureRows: a row with every figure), taken out again below
+    const extra = [];
+    for (const part of parts) {
+      for (const html of (part.measureRows && part.measureRows(d)) || []) {
+        const t = document.createElement('template');
+        t.innerHTML = String(html).trim();
+        const li = t.content.firstElementChild;
+        if (li) { li.setAttribute('aria-hidden', 'true'); ol.appendChild(li); extra.push(li); }
+      }
+    }
     let row = 0;
     // a row's second line (statuses that do not fit, a box's words) is never measured: it wraps
     // a name longer than its 6 rem least keeps its whole width (up to 14 rem) as its least, so a font wider than a
     // Mac's never cuts it: the row's other items shrink first
-    const cap = 14 * parseFloat(getComputedStyle(document.documentElement).fontSize || '16');
+    // (a part may set its own: CoC's 11 rem, Task 38 fix round)
+    const rem = parts.map((part) => part.nameCap && part.nameCap(d)).find((x) => typeof x === 'number' && x > 0) || 14;
+    const cap = rem * parseFloat(getComputedStyle(document.documentElement).fontSize || '16');
     for (const nm of ol.querySelectorAll(':scope > li > .nm')) {
       nm.style.minWidth = '';
       if (nm.scrollWidth > nm.clientWidth + 1) nm.style.minWidth = `${Math.ceil(Math.min(nm.scrollWidth, cap))}px`;
     }
     for (const li of ol.children) if (li.dataset.row2 === undefined) row = Math.max(row, li.scrollWidth + li.offsetWidth - li.clientWidth);
+    for (const li of extra) li.remove();
     ol.classList.remove('measure');
     const side = $('#side');
     const round = fo.offsetWidth - ol.clientWidth + (side.offsetWidth - side.clientWidth);
     return Math.max(ORDER_FLOOR, Math.ceil(row + round));
   }
-  const railW = () => (G.lay.rail ? RAIL_FOLDED : RAIL_W);
+  const railW = () => (G.lay.over.rail ? 0 : G.lay.rail ? RAIL_FOLDED : RAIL_W);
   const appW = () => ($('#app') || {}).clientWidth || window.innerWidth;
   // The room the right pane has: from its 320 px least to what leaves the order its least.
   function rightRoom() {
@@ -1400,6 +2046,17 @@
     const w = want != null ? want : L.rw != null ? L.rw : def;
     return Math.round(Math.max(room.min, Math.min(room.max, w)));
   }
+  // Out of a fight: the players' column's room (from 300 px to what leaves the sheet 560) and its width.
+  function sideRoom() {
+    const max = Math.max(SIDE_MIN, appW() - railW() - GRIP_W - SHEET_FLOOR);
+    return { min: SIDE_MIN, max };
+  }
+  function sideWidth(want) {
+    const room = sideRoom();
+    const w = want != null ? want : L.sw != null ? L.sw : sideDefault();
+    return Math.round(Math.max(room.min, Math.min(room.max, w)));
+  }
+  const sideLayout = () => !G.pane && window.innerWidth > NARROW;
   // The folds, the widths and where the preview sits, from the GM's choices and the room there is.
   function applyLayout() {
     const app = $('#app');
@@ -1408,36 +2065,48 @@
     const narrow = window.innerWidth <= NARROW;
     let rail = !narrow && (G.pane ? L.railFoldedFight : L.railFolded);
     let pane = fight && L.folded;
-    L.auto = { rail: false, pane: false };
-    if (!fight) { held.rail = false; held.pane = false; }
+    L.auto = { rail: false, pane: false, side: false };
+    const over = { rail: false, pane: false };
+    if (!fight) { held.rail = false; held.pane = false; opened.rail = false; opened.pane = false; opened.last = null; }
     if (fight) {
       const w = appW();
       if (held.rail && !rail && !opened.rail) { rail = true; L.auto.rail = true; }
       if (held.pane && !pane && !opened.pane) { pane = true; L.auto.pane = true; }
-      const need = () => (rail ? RAIL_FOLDED : RAIL_W) + G.om + (pane ? PANE_FOLDED : GRIP_W + (opened.pane ? PANE_LEAST : RIGHT_MIN));
+      const need = () => (over.rail ? 0 : rail ? RAIL_FOLDED : RAIL_W) + G.om
+        + (over.pane ? 0 : pane ? PANE_FOLDED : GRIP_W + (opened.pane ? PANE_LEAST : RIGHT_MIN));
       if (need() > w && !rail && !opened.rail) { rail = true; L.auto.rail = true; }
       if (need() > w && !pane && !opened.pane) { pane = true; L.auto.pane = true; }
-      // a column the GM opened yields too when the order would still be short: no row is ever clipped
-      if (need() > w && !pane) { pane = true; L.auto.pane = true; }
-      if (need() > w && !rail) { rail = true; L.auto.rail = true; }
+      // a column the GM opened, where the order would still be short, opens over the order (#897 g): no row is ever
+      // clipped, and the other column stays as it is. The one opened last goes over first.
+      for (const c of opened.last === 'rail' ? ['rail', 'pane'] : ['pane', 'rail']) {
+        if (need() > w && !(c === 'rail' ? rail : pane)) over[c] = true;
+      }
       held.rail = held.rail || L.auto.rail;
       held.pane = held.pane || L.auto.pane;
     }
-    G.lay = { rail, pane };
+    G.lay = { rail, pane, over };
+    // a strip the page folded says why, and what opening it does (#897 g)
     const strip = $('#railOpen');
-    if (strip) strip.title = fight && L.auto.rail && opened.rail ? 'No room to open the run list beside the fight at this width: widen the window' : 'Open the run list';
+    if (strip) strip.title = fight && L.auto.rail ? 'Open the run list. No room beside the fight at this width: it opens over the order, and Fold closes it' : 'Open the run list';
+    const pstrip = $('#paneOpen');
+    if (pstrip) pstrip.title = fight && L.auto.pane ? 'Open the fight\'s beat. No room beside the order at this width: it opens over the order, and Fold closes it' : 'Open the fight\'s beat';
     app.classList.toggle('railf', rail);
     app.classList.toggle('panef', pane);
+    app.classList.toggle('railover', over.rail);
+    app.classList.toggle('paneover', over.pane);
     const grip = $('#grip');
     let pvAt = null;
     let pvRow = false;
     if (fight) {
       const room = rightRoom();
-      const showGrip = !pane && room.max - room.min >= GRIP_TRAVEL;
-      let rw = pane ? PANE_FOLDED : rightWidth();
+      const showGrip = !pane && !over.pane && room.max - room.min >= GRIP_TRAVEL;
+      let rw = pane ? PANE_FOLDED : over.pane ? 0 : rightWidth();
+      // over the order: the GM's width (or the usual), leaving a strip of the order to the left of it
+      // never over the rail, open beside the order or over it too (PRENTICE review 6): its Fold stays in reach
+      app.style.setProperty('--overw', `${Math.round(Math.max(PANE_LEAST, Math.min(L.rw != null ? L.rw : RIGHT_DEF, appW() - (over.rail ? RAIL_W : railW()) - 160)))}px`);
       // a pane the GM opened where 320 px will not fit keeps the width it got until a resize (narrower only if the
       // order needs it: no row is ever clipped)
-      if (!pane && opened.pane && room.max < RIGHT_MIN) {
+      if (!pane && !over.pane && opened.pane && room.max < RIGHT_MIN) {
         if (opened.paneW == null) opened.paneW = rw;
         rw = Math.min(opened.paneW, room.max);
       }
@@ -1476,6 +2145,23 @@
       // one column in a fight: the preview tops the pane, as on a wide window
       pvAt = G.pane ? (L.pv ? $('#sheet') : null) : $('#side');
     }
+    // Out of a fight the players' column, as the fight's pane: folded by the GM, else by the page where its usual width
+    // would leave the sheet under its least (1100 wide with the rail open); a grip to drag it while there is room to.
+    let sideF = false;
+    if (sideLayout()) {
+      if (L.sideFolded === true) sideF = true;
+      else if (L.sideFolded == null && appW() - railW() - GRIP_W - sideDefault() < SHEET_FLOOR) { sideF = true; L.auto.side = true; }
+      const room = sideRoom();
+      const showGrip = !sideF && room.max - room.min >= GRIP_TRAVEL;
+      app.classList.toggle('nogrip', !showGrip);
+      app.style.setProperty('--gripw', `${showGrip ? GRIP_W : 0}px`);
+      app.style.setProperty('--sidew', `${sideF ? PANE_FOLDED : sideWidth()}px`);
+      if (grip) {
+        grip.title = `Drag to resize: the players' column ${room.min}-${room.max} px at this width · double-click to reset`;
+        grip.setAttribute('aria-label', 'Drag to resize the players\' column; double-click to reset');
+      }
+    } else if (grip && fight) grip.setAttribute('aria-label', 'Drag to resize the fight and its beat; double-click to reset');
+    app.classList.toggle('sidef', sideF);
     if (pvAt) {
       const bar = pvAt.id === 'sheet' ? pvAt.querySelector('.rbar') : null;
       // the open preview stays under the pane's bar while the pane scrolls, Hide with it (fix round 1, M4)
@@ -1503,7 +2189,11 @@
   function openPane() {
     if (!G.lay.pane) return;
     if (L.folded) { L.folded = false; saveLayout(); }
-    if (L.auto.pane) { opened.pane = true; opened.paneW = null; opened.rail = false; held.pane = false; }
+    // opened by hand in a fight: its fold goes, and the rail stays as it is (#897 g: it never folds the other)
+    if (fightLayout()) {
+      if (!G.lay.rail) opened.rail = true;
+      opened.pane = true; opened.paneW = null; opened.last = 'pane'; held.pane = false;
+    }
   }
   function foldClick(id) {
     const fightNow = Boolean(G.pane);
@@ -1512,9 +2202,15 @@
       opened.rail = false;
     } else if (id === 'railOpen') {
       if (fightNow) L.railFoldedFight = false; else L.railFolded = false;
-      // the last column opened wins: the other one folds again if the room is short
-      if (L.auto.rail) { opened.rail = true; opened.pane = false; held.rail = false; }
+      // opened by hand in a fight: its fold goes, and the pane stays as it is (#897 g: it never folds the other)
+      if (fightLayout()) {
+        if (!G.lay.pane) opened.pane = true;
+        opened.rail = true; opened.last = 'rail'; held.rail = false;
+      }
     } else if (id === 'paneFold') { L.folded = true; opened.pane = false; } else if (id === 'paneOpen') openPane();
+    // the players' column out of a fight: the GM's fold either way is kept, and wins over the page's own (audit S2)
+    else if (id === 'sideFold') L.sideFolded = true;
+    else if (id === 'sideOpen') L.sideFolded = false;
     saveLayout();
     update();
   }
@@ -1528,7 +2224,8 @@
     return {
       grip: { left: r(g && g.left), width: r(g && g.width), shown: gripShown },
       railW: r(box($('#rail')).width), sheetW: r(box($('#sheet')).width), sideW: r(box($('#side')).width),
-      folded: G.lay.pane, railFolded: G.lay.rail, auto: { ...L.auto }, saved: { railFolded: L.railFolded, railFoldedFight: L.railFoldedFight, folded: L.folded, rw: L.rw, pv: L.pv },
+      folded: G.lay.pane, railFolded: G.lay.rail, over: { ...G.lay.over }, sideFolded: $('#app').classList.contains('sidef'), auto: { ...L.auto },
+      saved: { railFolded: L.railFolded, railFoldedFight: L.railFoldedFight, folded: L.folded, rw: L.rw, pv: L.pv, sideFolded: L.sideFolded, sw: L.sw },
       pvOpen: Boolean(pv), pvTop: r(pv && pv.top), pvBottom: r(pv && pv.bottom), pvIn: pv ? (pvbox.parentElement.id || pvbox.parentElement.className) : null,
       paneTop: r($('#sheet').scrollTop), paneBox: (() => { const b = box($('#sheet')); return { top: r(b.top), bottom: r(b.bottom), left: r(b.left), right: r(b.right) }; })(),
       orderMin: G.om, gripMoves: G.gripMoves || 0, room, beside: $('#app').classList.contains('beside'), scrollY: r(window.scrollY),
@@ -1543,14 +2240,17 @@
     let startX = 0;
     let startW = 0;
     let via = null; // 'pointer' or 'mouse': a pointer drag ignores the mouse events the browser also sends
-    const begin = (x) => { on = true; startX = x; startW = rightWidth(); grip.classList.add('drag'); document.body.classList.add('dragging'); };
+    // the fight's right pane, or out of a fight the players' column (audit S2): both sit right of the grip
+    let side = false;
+    const begin = (x) => { on = true; side = sideLayout(); startX = x; startW = side ? sideWidth() : rightWidth(); grip.classList.add('drag'); document.body.classList.add('dragging'); };
     const move = (x) => {
       if (!on) return;
       G.gripMoves = (G.gripMoves || 0) + 1;
-      L.rw = rightWidth(startW + (startX - x));
+      let w;
+      let room;
+      if (side) { L.sw = w = sideWidth(startW + (startX - x)); room = sideRoom(); } else { L.rw = w = rightWidth(startW + (startX - x)); room = rightRoom(); }
       applyLayout();
-      const room = rightRoom();
-      grip.classList.toggle('limit', L.rw <= room.min || L.rw >= room.max);
+      grip.classList.toggle('limit', w <= room.min || w >= room.max);
     };
     const stop = () => { if (!on) return; on = false; via = null; grip.classList.remove('drag', 'limit'); document.body.classList.remove('dragging'); saveLayout(); probe(); };
     grip.addEventListener('pointerdown', (ev) => { if (ev.button !== 0) return; ev.preventDefault(); via = 'pointer'; begin(ev.clientX); });
@@ -1561,7 +2261,7 @@
     document.addEventListener('mouseup', () => { if (via === 'mouse') stop(); });
     document.addEventListener('pointercancel', stop);
     window.addEventListener('blur', stop);
-    grip.addEventListener('dblclick', () => { L.rw = null; saveLayout(); applyLayout(); });
+    grip.addEventListener('dblclick', () => { if (sideLayout()) L.sw = null; else L.rw = null; saveLayout(); applyLayout(); });
   })();
   window.addEventListener('resize', () => {
     forget();
@@ -1712,11 +2412,13 @@
 
   document.addEventListener('click', (ev) => {
     for (const part of parts) if (part.click && part.click(ev)) return;
-    const t = ev.target.closest('button,a[data-note],a[data-go],[data-go],a[data-pgroup],a[data-pane]');
+    let t = ev.target.closest('button,a[data-note],a[data-go],[data-go],a[data-pgroup],a[data-pane]');
+    // a point's words take the click as its box does (audit S7); a link in them still opens its note
+    if (!t) { const w = ev.target.closest('.pt-t'); if (w && w.parentElement) t = w.parentElement.querySelector('button[data-pt]'); }
     if (!t || t.disabled) return;
     const d = t.dataset;
     if (t.id === 'playersBtn' || t.id === 'playersBtn2') { openPlayers(); return; }
-    if (t.id === 'railFold' || t.id === 'railOpen' || t.id === 'paneFold' || t.id === 'paneOpen') { foldClick(t.id); return; }
+    if (t.id === 'railFold' || t.id === 'railOpen' || t.id === 'paneFold' || t.id === 'paneOpen' || t.id === 'sideFold' || t.id === 'sideOpen') { foldClick(t.id); return; }
     if (t.id === 'pvToggle' || t.id === 'fPvShow') {
       L.pv = t.id === 'fPvShow' ? true : !L.pv;
       saveLayout();
@@ -1763,17 +2465,30 @@
       return;
     }
     if (d.unback) { act({ type: 'backdrop', group: d.unback, note: null }); return; }
+    if (d.pshowplace) { openPlacePanel(d.pshowplace); return; }
+    if (d.pclose) { act({ type: 'closePanel', group: d.pclose }); return; }
     if (d.movepick) { moveGroup(d.moveg, { note: d.movepick }); return; }
     if (d.movenew !== undefined) { moveGroup(d.moveg, { name: d.movenew }); return; }
     if (d.move) { const to = JSON.parse(d.to); G.ui.focus = to.beat; touch(to.spot || to.beat); act({ type: 'move', pc: d.move, to }); return; }
     if (d.all) { const to = JSON.parse(d.all); G.ui.focus = to.beat; touch(to.spot || to.beat); act({ type: 'moveAll', pcs: pcs().map((p) => p.note), to }); return; }
-    if (d.off) { act({ type: 'move', pc: d.off, to: 'off' }); return; }
-    if (d.pt) {
+    if (d.off) { if (G.ui.picked) delete G.ui.picked[d.off]; act({ type: 'move', pc: d.off, to: 'off' }); return; }
+    if (d.wpick) {
+      G.ui.picked = G.ui.picked || {};
+      if (G.ui.picked[d.wpick] === d.wrowkey) delete G.ui.picked[d.wpick]; else G.ui.picked[d.wpick] = d.wrowkey;
+      update();
+      return;
+    }
+    if (d.wback) { bringBack(d.wback); return; }
+    if (d.wshow !== undefined) { placeCrew(); return; }
+    if (d.pt || d.ptalt) {
+      const key = d.pt || d.ptkey;
       const b = beatOfKey(d.beat);
-      const p = b && b.points.find((x) => x.key === d.pt);
-      const cur = G.state.points[d.pt] && G.state.points[d.pt].mark;
+      const p = b && b.points.find((x) => x.key === key);
+      const cur = (G.state.points[key] && G.state.points[key].mark) || '';
+      // the box: unmarked to landed, any mark back to none; a button: its mark, or none when it is already that
+      const want = d.pt ? (cur ? '' : 'landed') : (cur === d.ptalt ? '' : d.ptalt);
       G.ui.focus = d.beat;
-      act({ type: 'mark', point: d.pt, mark: RS.cyclePoint(cur), beat: d.beat, beatTitle: b ? b.title : '', text: p ? p.text : '' });
+      act({ type: 'mark', point: key, mark: want, beat: d.beat, beatTitle: b ? b.title : '', text: p ? p.text : '' });
       return;
     }
     if (d.hand) {
@@ -1853,14 +2568,36 @@
       }
     }
     if (ev.key === 'Escape') { if (menuIsOpen()) { menuOpen(false); const b = document.getElementById('coloursBtn'); if (b) b.focus(); ev.preventDefault(); return; } if ($('#drawer').classList.contains('open')) { closeDrawer(); ev.preventDefault(); } return; }
-    if (!typing && (ev.key === 'j' || ev.key === 'J') && !ev.metaKey && !ev.ctrlKey && !ev.altKey) { ev.preventDefault(); $('#hjot').focus(); return; }
+    // the hit location list (GURPS, Task 25) is picked by its letters (J for Jaw): J stays in it
+    const picking = t.matches && t.matches('select[data-fhlocsel]');
+    // the page stays where the GM is reading: a box in the sticky header, focused plainly, scrolled the page to its top
+    if (!typing && !picking && (ev.key === 'j' || ev.key === 'J') && !ev.metaKey && !ev.ctrlKey && !ev.altKey) { ev.preventDefault(); $('#hjot').focus({ preventScroll: true }); return; }
+    // "/" reaches the find box from anywhere but a box being typed in, opening the rail first when it is folded (a
+    // fight at 1100 folds it) (Task 9 fix round 1), or at the sheet's top in one column (fix round 2)
+    if (!typing && !picking && ev.key === '/' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      ev.preventDefault();
+      // one column: the box tops the sheet, brought into view below the header
+      if (window.innerWidth <= NARROW) { placeFind(); findInput.focus(); return; }
+      // in a fight, never at the cost of the open pane (Task 12): with no room for both, the box tops the pane
+      const inPane = G.lay.rail && fightLayout() && !G.lay.pane && !railFitsBesidePane();
+      if (inPane) { findInPane = true; placeFind(); } else if (G.lay.rail) foldClick('railOpen');
+      findInput.focus({ preventScroll: true });
+      // atop a pane scrolled down, the box is brought into view under the pane's bar, the folds as they were (CodeRabbit #895)
+      if (inPane) {
+        const bar = $('#sheet > .rbar');
+        findbox.style.scrollMarginTop = `${bar ? bar.offsetHeight : 0}px`;
+        findbox.scrollIntoView({ block: 'nearest' });
+      }
+      return;
+    }
     // a letter on a closed status list never picks a status by the browser's type-ahead: a status is chosen, not typed
     if (t.matches && t.matches('select[data-fstatus]') && ev.key.length === 1 && ev.key !== ' ' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) { ev.preventDefault(); return; }
     if (ev.key === 'Enter' && t.tagName === 'A' && d.note) { openNote(d.note); return; }
     if (ev.key === 'Enter' && t.tagName === 'A' && (d.go || d.pane)) { ev.preventDefault(); t.click(); return; }
     if (ev.key !== 'Enter' || ev.isComposing) return;
-    if (d.jot !== undefined) { const v = t.value; t.value = ''; jot(d.jot, v); return; }
-    if (t.id === 'hjot') { const fb = focusBeat(D()); const v = t.value; t.value = ''; jot(fb ? fb.key : null, v); return; }
+    if (t.id === 'rtitle') { ev.preventDefault(); commitTitle(); return; }
+    if (d.jot !== undefined) { const v = t.value; t.value = ''; jot(d.jot, v, d.jot); return; }
+    if (t.id === 'hjot') { const fb = focusBeat(D()); const v = t.value; t.value = ''; jot(fb ? fb.key : null, v, 'hjot'); return; }
     if (d.bring !== undefined) {
       const hits = RS.castSearch(G.model.cast || [], t.value);
       if (!hits.length) { t.setCustomValidity('No one in the vault by that name'); t.reportValidity(); return; }
@@ -1871,17 +2608,30 @@
     if (t.id === 'newBeat') { ev.preventDefault(); addBeat(); }
     if (d.moveg !== undefined && t.tagName === 'INPUT') {
       ev.preventDefault();
-      const top = placeChoices(t.value)[0];
-      if (top && !top.isNew) { moveGroup(d.moveg, { note: top.note }); return; }
-      if (t.value.trim()) { t.setCustomValidity(NO_PLACE); t.reportValidity(); }
+      if (!t.value.trim()) { moveSay(d.movebox, MOVE_EMPTY); return; }
+      // a known place only when the words truly name it (a word's start, a near typo); a shared last word alone stays a
+      // choice in the list (Task 9 fix round 1)
+      const top = FM ? FM.enterChoice(knownPlaces(), t.value, RS.castSearch) : null;
+      if (top) { moveGroup(d.moveg, { note: top.note }); return; }
+      moveGroup(d.moveg, { name: t.value });
     }
   });
 
   document.addEventListener('input', (ev) => {
     const t = ev.target;
     if (t.setCustomValidity) t.setCustomValidity('');
+    if (t.id === 'hjot' && notedNow('hjot')) clearNoted();
+    // the title box: kept as a draft while typed, sent on Enter, on the GM leaving the box, before any other action, or
+    // when the tab closes; a character the vault can't hold is named beside it (D8)
+    if (t.id === 'rtitle') {
+      G.ui.titleDraft = t.value;
+      const bad = $('#rtbad');
+      if (bad) bad.textContent = TITLE_BAD.test(t.value) ? TITLE_BAD_TEXT : '';
+      return;
+    }
     if (t.dataset && t.dataset.moveg !== undefined && t.tagName === 'INPUT') {
       const id = t.dataset.movebox;
+      moveSay(id, '');
       G.ui.moveHits = G.ui.moveHits || {};
       G.ui.moveHits[id] = placeChoices(t.value);
       const box = document.querySelector(`[data-mhits="${CSS.escape(id)}"]`);
@@ -1932,14 +2682,35 @@
       act({ type: 'endSet', where: { [d.where]: v === d.default ? '' : v } });
       return;
     }
-    if (d.vhp) {
-      const v = t.value.trim();
+    if (d.vhp || d.vkey) {
+      const at = d.vkey ? d.vkey.lastIndexOf('|') : -1;
+      const row = d.vhp || d.vkey.slice(0, at);
+      const field = d.vhp ? 'hp' : d.vkey.slice(at + 1);
+      // a typed minus sign (U+2212) is the number's minus
+      const v = t.value.trim().replace(/\u2212/g, '-');
       const n = Number(v);
-      act({ type: 'endSet', vitals: { [d.vhp]: { hp: v === '' ? undefined : (Number.isFinite(n) ? n : v) } } });
+      // a blank is null, which the request keeps and endSet takes as clearing the figure
+      const value = v === '' ? null : (Number.isFinite(n) ? n : v);
+      const key = `${row}|${field}`;
+      const why = RS.endFigureProblem(G.model, row, field, value);
+      if (why) {
+        const now = D().vitals.find((x) => x.rowId === row);
+        G.ui.badVital[key] = { text: t.value, why, saved: now ? now[field] : undefined };
+        update();
+        return;
+      }
+      delete G.ui.badVital[key];
+      act({ type: 'endSet', vitals: { [row]: { [field]: value } } });
       return;
     }
     if (d.vcond) { act({ type: 'endSet', vitals: { [d.vcond]: { conditions: t.value.trim() } } }); return; }
     if (t.id === 'advance') act({ type: 'endSet', advancement: t.value });
+  });
+  // The title goes on Enter, or when the GM leaves the box; a redraw that replaces the box (another window's change)
+  // fires focusout and change while drawing, and is never a commit: the words typed so far are kept as a draft (fix
+  // round 1, minor 3). Any other action sends a draft first (`act`).
+  document.addEventListener('focusout', (ev) => {
+    if (ev.target && ev.target.id === 'rtitle' && !drawing && ev.target.isConnected) commitTitle();
   });
 
   // A header that wraps on a narrower window is taller: the jump offset follows it.
@@ -1947,6 +2718,8 @@
 
   // A tab closed while clicks are still unsent (the server not answering) would lose them: the browser asks first.
   window.addEventListener('beforeunload', (ev) => {
+    // a title still a draft goes with the rest: queued now, so the browser asks before the tab closes (fix round 3)
+    if (G.ui.titleDraft != null) commitTitle();
     if (!G.pending.length) return;
     ev.preventDefault();
     ev.returnValue = '';
@@ -1963,10 +2736,16 @@
       notes: G.notes.map((n) => n.text), rev: G.rev, heardRev: G.heardRev, pending: G.pending.length, answered: G.answered.length,
       stateId: G.stateId, clientId: G.clientId,
       marked: document.querySelectorAll('#sheet .ptb.landed[data-pt]').length,
-      jots: Array.from(document.querySelectorAll('#sheet ul.jots li > span:not(.tm)'), (el) => el.textContent),
+      // the beats' jots; the no-Plan page's Tonight so far is its own field (Task 9 fix round 1)
+      jots: Array.from(document.querySelectorAll('#sheet ul.jots:not(#tonight) li > span:not(.tm)'), (el) => el.textContent),
+      tonight: Array.from(document.querySelectorAll('#tonight li > span:not(.tm)'), (el) => el.textContent),
       requests: { ...requests }, view: G.view, focusGroup: G.state ? focusedGroup() : null,
     };
-    for (const part of parts) if (part.probe) Object.assign(out, part.probe());
+    // one part's probe throwing must not freeze the rest: its message goes to dataset.probeError (tests only)
+    for (const part of parts) {
+      if (!part.probe) continue;
+      try { Object.assign(out, part.probe()); } catch (e) { document.body.dataset.probeError = String((e && e.stack) || e).slice(0, 600); }
+    }
     document.body.dataset.probe = JSON.stringify(out);
   }
 
@@ -1982,10 +2761,14 @@
     ui: G.ui,
     render: update,
     drawing: () => drawing,
+    // a press of the main button is held (its redraws wait for the release): the one press state parts read
+    pressing: () => press.on,
     focusTo,
     parts,
     // helpers the parts share with the page
-    esc, armBtn, armed, link, face, nameOf, getJson, focusedGroup, groups, groupLabel, note, probe, cueHTML, unmaskOf, isUnmasked,
+    esc, armBtn, armed, link, face, nameOf, getJson, ptAltHTML, PT_TITLE, focusedGroup, focusedPcGroup, groups, groupLabel, note, probe, cueHTML, unmaskOf, isUnmasked,
+    // the no-Plan page (Task 8): the crew the sheet has not placed stand where the record has them, before Fight here
+    placeCrew,
     // the fight's layout (plan 6a Task 10)
     layout: L, rightRoom, rightWidth, orderMin: () => G.om, paneTop, layoutProbe,
     OTHER_STATUS_PLACEHOLDER, SIDE_PRESETS, sideCss, swatches,
@@ -2009,6 +2792,12 @@
     loadKept();
     applySides();
     render();
+    // focus on a live control after a load, never the page (RF1, PRENTICE review M4): a part's (a running fight's
+    // entry box), else the header's Jot
+    if (!document.activeElement || document.activeElement === document.body) {
+      const k = parts.map((part) => part.bootFocus && part.bootFocus()).find(Boolean) || '#hjot';
+      if (document.querySelector(k)) focusTo(k);
+    }
     listen();
     loadView();
   }

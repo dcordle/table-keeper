@@ -29,7 +29,7 @@ const { real, resolveGmFolder, gmFolderProblem, insideGitWorkTree, gmPage, write
 const { publishView: sharedPublishView } = require('./published-view');
 const { overviewView, houseRulesOf, sharedEntries, threadsOnPage, withSharedThreads, pcOwnThreads, newestFirst } = require('./shared-threads');
 const { createMarks, markKinds, sanitize, unmark, withoutMarked } = require('./gm-marks');
-const { generateThemeCSS, googleFontNames, FONT_FORMATS, fontOutputPath } = require('./theme');
+const { generateThemeCSS, paletteScheme, googleFontNames, FONT_FORMATS, fontOutputPath } = require('./theme');
 const fontsLib = require('./fonts');
 const { KINDS, parseMoments, momentsHtml } = require('./story-moments');
 const { buildStorySpine, probeSpine, chapterShownMarkdown, gmStoryNotes, storyPagesFor, chapterOfSession, chapterMatchesSession, chapterStatus, characterStoryGroup } = require('./story-spine');
@@ -750,7 +750,8 @@ function buildSite(options) {
     const src = path.join(__dirname, '../css/style.css');
     const dest = path.join(outputDir, 'css/style.css');
     ensureDir(dest);
-    writeOut(dest, scopeColorScheme(fs.readFileSync(src, 'utf8')));
+    const tohit = fs.readFileSync(path.join(__dirname, '../css/tohit.css'), 'utf8');
+    writeOut(dest, scopeColorScheme(joinTohitCss(fs.readFileSync(src, 'utf8'), tohit)));
   }
 
   // The GM site's own files: the band and mark styles, and a robots.txt that asks every crawler to stay out.
@@ -1859,9 +1860,11 @@ function buildSite(options) {
   // Only a genre preset ships two palettes. A custom palette has one, and theme.css writes
   // it after the preset, so with one set a toggle would change nothing visible.
   const twoPalettes = Boolean(genrePreset) && !publishConfig.theme.palette;
+  // One palette is one mode: the palette's own lightness (the built-in palette is light), else, for a genre the tool
+  // does not know, style.css's plain dark base (#885).
   configureColorMode(twoPalettes
     ? headScript(publishConfig.theme.default_mode, storageKey(config.siteUrl || config.siteTitle || configDir))
-    : '');
+    : '', publishConfig.theme.palette ? paletteScheme(publishConfig.theme.palette) : 'dark');
   if (!twoPalettes && publishConfig.theme.default_mode !== 'system') {
     console.warn(`${nm('player_site.theme.default_mode')} "${publishConfig.theme.default_mode}" has no effect: `
       + `it needs a genre preset (${nm('player_site.theme.genre')}) and no custom ${nm('player_site.theme.palette')}, the themes with two palettes`);
@@ -3545,7 +3548,19 @@ function buildSite(options) {
   return { noteFaults, shown: null, renderErrors, faults: publishConfig.faults };
 }
 
-module.exports = { build, resolveSiteLink, rememberHiddenNames };
+// The to-hit calculator's rules live in css/tohit.css (the run sheet's GM page loads it too); css/style.css holds
+// this marker line where they were cut, and the site's stylesheet is written with them joined back in there, so
+// it comes out as before (step 6b Task 24, D8a). Line ends are the source's own (a CRLF checkout keeps CRLF).
+const TOHIT_MARKER = "/* @join css/tohit.css: the to-hit calculator's rules, joined in here by the site build (lib/build.js copyCSS) */";
+function joinTohitCss(style, tohit) {
+  const at = style.indexOf(TOHIT_MARKER);
+  if (at < 0) throw new Error('css/style.css has lost the line that joins in css/tohit.css');
+  let end = at + TOHIT_MARKER.length;
+  if (style.startsWith('\r\n', end)) end += 2; else if (style[end] === '\n') end += 1;
+  return style.slice(0, at) + tohit + style.slice(end);
+}
+
+module.exports = { build, resolveSiteLink, rememberHiddenNames, TOHIT_MARKER, joinTohitCss };
 
 // Allow running directly: node lib/build.js
 // Prefetches self-hosted fonts first, as the CLI does; build() itself only reads the cache.
