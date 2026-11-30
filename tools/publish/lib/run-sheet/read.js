@@ -17,6 +17,7 @@ const { sessionParty } = require('./session-party');
 const { readPeople, TITLE: PEOPLE_TITLE } = require('./people');
 const { readHandouts, TITLE: HANDOUTS_TITLE } = require('./handouts');
 const { foesFor } = require('./foes');
+const { systemFor } = require('./systems');
 const { readTableLog, VITALS } = require('./table-log');
 const { orderedSessions } = require('../story-spine');
 const { displayTitleOf, mapFolder, matchExcludedDir } = require('../scanner');
@@ -31,7 +32,7 @@ const { canonicalNfc } = require('../unicode');
 const { decidePage, publishesPage } = require('../publish-decision');
 const { loadManifest } = require('../manifest');
 const { tableLogOf, isPlayed } = require('./sessions');
-const { readCast } = require('./cast');
+const { readCast, readGroups } = require('./cast');
 const { readSeen } = require('./seen');
 const { placeKey } = require('./keys');
 const { SIDES_SET } = require('./record');
@@ -126,6 +127,12 @@ function completeness(planBody, model, { resolve } = {}) {
   return out;
 }
 
+// The vitals an ally carries from one session's Table Log to the next (`readCarried`), and the column word a warning
+// names each by. Luck is a PC's alone; Energy Reserve is no Table Log column.
+const CARRIED = ['hp', 'mp', 'san', 'fp'];
+const COLUMN_WORD = { hp: 'HP', mp: 'MP', san: 'SAN', fp: 'FP' };
+
+// A Plan's sheet: reads the Plan file, then the shared core reads the rest.
 function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
   const rd = readerFrom(deps);
   const abs = path.resolve(vaultPath, planPath);
@@ -142,10 +149,7 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
   }
   text = String(text).replace(/\r\n?/g, '\n');
 
-  const warnings = [];
-  const portraits = new Map();
-  const unmasks = new Map();
-  const add = (list) => { for (const w of list || []) warnings.push(w); };
+  const early = [];
   let fm = {};
   let body = text;
   try {
@@ -153,8 +157,23 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
     fm = parsed.data || {};
     body = parsed.content;
   } catch (err) {
-    warnings.push({ kind: 'unreadable-frontmatter', note: plan, text: `frontmatter does not parse: ${firstLine(err.message)}` });
+    early.push({ kind: 'unreadable-frontmatter', note: plan, text: `frontmatter does not parse: ${firstLine(err.message)}` });
   }
+  return readSheet(vaultPath, { planRel: plan, fm, body, party, deps, early });
+}
+
+// The shared core. With a Plan (`planRel`, its `fm` and `body`) the session is read from the Plan; with none, `session`
+// ({ index, title, chapter, number, after }) is the session the record gave: its index path (null when not filed yet),
+// and `after`, the latest wrapped-up session, which the carried vitals and the party walk from when there is no index.
+// `early` holds warnings the caller already has (the Plan's frontmatter), kept first.
+// `index`: an index of the vault the caller has just built (the record reader's), else one is built here.
+function readSheet(vaultPath, { planRel = null, fm = {}, body = '', session = null, party = [], deps, early = [], index: built = null } = {}) {
+  const plan = planRel;
+  const given = session || {};
+  const warnings = [...early];
+  const portraits = new Map();
+  const unmasks = new Map();
+  const add = (list) => { for (const w of list || []) warnings.push(w); };
 
   let system = null;
   let campaign = path.basename(path.resolve(vaultPath));
@@ -184,7 +203,9 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
     warnings.push({ kind: 'unreadable-settings', note: null, text: `the vault's settings could not be read (${firstLine(err.message)}): the game system is unknown` });
   }
 
-  const index = buildIndex(vaultPath, { deps });
+  // the vault's system reads the foes and the PCs and describes the rest (model.rules); none runs as D&D
+  const sys = systemFor(system);
+  const index = built || buildIndex(vaultPath, { deps });
   const fmOf = (p) => (index.has(p) ? index.read(p).fm || {} : {});
   // A link that resolves to no note warns once, saying why (missing, ambiguous, in a skipped folder).
   const warnedLinks = new Set();
@@ -203,9 +224,12 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
   };
 
   // Session.
-  const sessionIndex = resolveFm(fm.session);
-  const chapter = resolveFm(fm.chapter);
-  const title = sessionIndex ? stemOf(sessionIndex) : stemOf(plan).replace(/\s+-\s+plan$/i, '');
+  const sessionIndex = plan ? resolveFm(fm.session) : (given.index || null);
+  const chapter = plan ? resolveFm(fm.chapter) : (given.chapter || null);
+  const sessionNumber = Number.isInteger(given.number) ? given.number : null;
+  const title = plan
+    ? (sessionIndex ? stemOf(sessionIndex) : stemOf(plan).replace(/\s+-\s+plan$/i, ''))
+    : (given.title || (sessionNumber !== null ? `Session ${sessionNumber}` : 'Session'));
   const numberOf = (planFm, indexPath, fallback) => {
     for (const v of [fmOf(indexPath).session_number, planFm.session_number]) {
       const n = Number(v);
@@ -214,7 +238,7 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
     const m = /\bsession\s+0*(\d+)\b/i.exec(fallback);
     return m ? Number(m[1]) : null;
   };
-  const number = numberOf(fm, sessionIndex, fmTarget(fm.session) || title);
+  const number = plan ? numberOf(fm, sessionIndex, fmTarget(fm.session) || title) : sessionNumber;
 
   // The parts.
   const sections = pt.sections(body, 2);
@@ -229,7 +253,10 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
   const sidesCarried = carried ? carried.sides() : {};
   // The session's own party (the index field, the wrap-up, the Plan's roster), else the one given, and the
   // Plan's NPC Quick Reference: what a row's starting side reads (sides.js). Their warnings are added below.
-  const own = sessionParty({ index, sessionPath: sessionIndex, planBody: body, given: party, planPath: plan });
+  let own = sessionParty({ index, sessionPath: sessionIndex || given.after || null, planBody: body, given: party, planPath: plan });
+  // A no-Plan session filed tonight: its new index names no party of its own, so the party stays the one the record gave
+  // (the latest Wrap-Up's), and the PCs the GM placed before the filing stay on the sheet (Task 8).
+  if (!plan && sessionIndex && given.after && own.from === 'given') own = sessionParty({ index, sessionPath: given.after, planBody: body, given: party, planPath: plan });
   add(own.warnings);
   const peopleRead = readPeople(body, index);
   const quickRef = new Map();
@@ -242,7 +269,7 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
   for (const b of beats) for (const w of b.who || []) if (w.note) who.set(w.note, `${who.get(w.note) || ''} ${w.wants || ''} ${w.knownAs || ''}`.trim());
   const sides = { quickRef, partyNotes: own.party, who };
   for (const beat of beats) {
-    const r = foesFor(beat, index, seen, carried, sides);
+    const r = foesFor(beat, index, seen, carried, sides, sys, beats);
     beat.foes = r.foes;
     beat.treasure.push(...r.treasure);
     add(r.warnings);
@@ -262,7 +289,7 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
       if (f.ally && planHp.has(f.note)) { f.hpNow = planHp.get(f.note); f.carriedFrom = plan; }
     }
   }
-  const pcsRead = readPcs(body, index, own.party);
+  const pcsRead = readPcs(body, index, own.party, sys);
   add(pcsRead.warnings);
   add(peopleRead.warnings);
   const handoutsRead = readHandouts(body, index);
@@ -379,6 +406,7 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
 
   const model = {
     system,
+    rules: sys.describe(),
     campaign,
     withheldWords,
     sideColours,
@@ -398,6 +426,7 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
     runLong,
     prep,
     cast: [],
+    groups: [],
     notes: {},
     links: {},
     warnings: [],
@@ -410,7 +439,7 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
     for (const t of pt.links(s)) if (!Object.prototype.hasOwnProperty.call(model.links, t)) model.links[t] = index.resolve(t);
   }
 
-  add(completeness(body, model, { resolve: (t) => index.resolve(t) }));
+  if (plan) add(completeness(body, model, { resolve: (t) => index.resolve(t) }));
   // The index's warnings about notes this sheet touches (a note a warning names among them, such
   // as a PC whose frontmatter does not parse), and those about the vault as a whole. Each touched
   // note's portraits (its unmasked one too) are looked for first, so one that matches no picture warns here.
@@ -430,7 +459,7 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
     if (!index.has(s) || model.notes[s]) continue;
     model.notes[s] = noteOf(s);
   }
-  if (!model.notes[plan]) model.notes[plan] = noteOf(plan, fm);
+  if (plan && !model.notes[plan]) model.notes[plan] = noteOf(plan, fm);
   // Places the party can go (plan 6a Task 7): every location note in the vault, keyed for its place beat
   // (`pl-<hash>`, keys.js), with the npc and creature notes whose `location` links it, and its own entry in
   // `placeNotes` (as `notes` holds one), for its name and picture on both screens. `notes` stays the notes this
@@ -453,7 +482,9 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
   for (const list of Object.values(model.placePeople)) list.sort();
   model.placeNotes = Object.fromEntries(locations.map((p) => [p, model.notes[p] || noteOf(p)]));
   // The cast is read last: its notes are never "touched", and its warnings stay on each entry.
-  model.cast = readCast(index, { carried, sides });
+  model.cast = readCast(index, { carried, sides, system: sys });
+  // the group notes whose stat lines the Fight's Add offers (#880)
+  model.groups = readGroups(index, { system: sys });
   model.sidesCarried = sidesCarried;
   // Added last, so these paths make no `notes` entries or links of their own: a Plan that names no map reads as before.
   model.showableMaps = showableMaps;
@@ -476,7 +507,10 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
       const publishesToPlayers = (rel) => strict.switches.site === true
         && !matchExcludedDir(rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '', strict.exclude_dirs)
         && publishesPage(decidePage({ rel, frontmatter: fmOf(rel) }, { rel, publishConfig: strict, manifest, folderMapped: strictMapped(rel) }));
-      model.seenFrom = readSeen({ vaultPath, index, sessionIndex, publishes: publishesToPlayers, config: strict, deps });
+      // With no Plan, a session not filed yet reads every session up to and including `after` (as readCarried does).
+      model.seenFrom = readSeen({
+        vaultPath, index, sessionIndex: sessionIndex || (plan ? given.after : null) || null, after: plan ? null : given.after || null, publishes: publishesToPlayers, config: strict, deps,
+      });
     }
   }
   // What the players' screen needs of each: its own name (never the stem) and its picture.
@@ -540,7 +574,10 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
 
   // The allies' carried vitals: `{ of(note) }` gives `{ hp, log }`, from the latest Table Log before this
   // session whose vitals name the ally (an empty HP cell is passed over; an unreadable one stops the
-  // walk with `hp` null), or null.
+  // walk with `hp` null), or null. MP, SAN and FP (step 6b: CoC's and GURPS's columns) walk the same way,
+  // each on its own: `mp`, `san` and `fp` are on it when a log gave one (null when its cell was unreadable),
+  // and `hp` and `log` are null when only a pool was found. A log with no such column gives that pool nothing.
+  // Luck is a PC's alone and never carried; Energy Reserve is no column, so it is not carried either.
   // The walk goes back through the sessions before this one in the site's story order (story-spine
   // orderedSessions: chapter, then number), never number alone, and counts only played ones: `status`
   // played (or wrap-up, reviewed), or a Play Notes, Export, Table Log or Wrap-Up linked from
@@ -549,7 +586,7 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
   // only as far back as an ally asks. A link that names no note or the wrong type, a Who cell that names
   // no note, and an HP cell that holds no number each warn once, naming the note they are in.
   function readCarried() {
-    if (!sessionIndex) return null;
+    if (!sessionIndex && !given.after) return null;
     // Page-shaped as the scanner makes them (its displayTitleOf: `title:`, else the stem), so a chapter
     // a session names by title owns it here as on the site. The notes ordered are every note the reader
     // indexes (not only those the site pages), and sessions with equal sort keys (two with no
@@ -558,7 +595,10 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
       title: stemOf(p), displayTitle: displayTitleOf(fmOf(p), stemOf(p)), frontmatter: fmOf(p), sourcePath: path.join(vaultPath, p), rel: p,
     }));
     const order = orderedSessions(pages);
-    const at = order.findIndex((pg) => pg.rel === sessionIndex);
+    // A session in the order: every session before it. One not filed yet (no index, or one the order lacks): every
+    // session up to and including `after`, the latest with a Wrap-Up.
+    const here = sessionIndex ? order.findIndex((pg) => pg.rel === sessionIndex) : -1;
+    const at = here >= 0 ? here : (plan ? -1 : order.findIndex((pg) => pg.rel === given.after) + 1);
     if (at < 1) return null;
     const earlier = order.slice(0, at).map((pg) => pg.rel).reverse();
     const logOf = (s) => {
@@ -576,14 +616,18 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
         if (!isPlayed(index, s)) continue;
         const log = logOf(s);
         if (!log) continue;
-        const hp = new Map();
-        const blank = new Set(); // a row with an empty HP cell: this log recorded nothing for that copy
+        // per carried field: Map<row id, figure>, and the rows whose cell is empty (this log recorded nothing
+        // for that copy)
+        const figs = {};
+        const blank = {};
+        for (const f of CARRIED) { figs[f] = new Map(); blank[f] = new Set(); }
         const t = readTableLog(index.read(log).body);
-        if (t.unnamed) warnings.push({ kind: 'table-log', note: log, text: `${VITALS}: a table's header row names none of Who, HP or Conditions, so it is not read: nobody starts from it` });
+        if (t.unnamed) warnings.push({ kind: 'table-log', note: log, text: `${VITALS}: a table's header row names no column the sheet reads, so it is not read: nobody starts from it` });
         // An empty HP cell is nothing recorded: the walk goes on past it. An unreadable one stops it,
         // for its own ally and copy only.
         const rowKey = (who, copy) => `${low(who)}#${copy > 1 ? copy : 1}`;
-        const unreadWho = new Set(t.unread.map((u) => rowKey(u.who, u.copy)));
+        const unreadWho = {};
+        for (const f of CARRIED) unreadWho[f] = new Set(t.unread.filter((u) => (u.field || 'hp') === f).map((u) => rowKey(u.who, u.copy)));
         for (const v of t.vitals) {
           const who = index.resolve(v.who);
           if (who === null) {
@@ -594,16 +638,21 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
             continue;
           }
           const id = v.copy > 1 ? `${who}#${v.copy}` : who;
-          if (v.hpNow === null && !unreadWho.has(rowKey(v.who, v.copy))) { blank.add(id); continue; }
-          if (!hp.has(id)) hp.set(id, v.hpNow);
+          for (const f of CARRIED) {
+            const fig = v[`${f}Now`];
+            if ((fig === null || fig === undefined) && !unreadWho[f].has(rowKey(v.who, v.copy))) { blank[f].add(id); continue; }
+            if (!figs[f].has(id)) figs[f].set(id, fig === undefined ? null : fig);
+          }
         }
         const unread = new Set();
         for (const u of t.unread) {
+          const field = u.field || 'hp';
+          if (!CARRIED.includes(field)) continue;
           const who = index.resolve(u.who);
-          const k = `${who}\u0000${low(u.cell)}`;
+          const k = `${who}\u0000${field}\u0000${low(u.cell)}`;
           if (who === null || unread.has(k)) continue;
           unread.add(k);
-          warnings.push({ kind: 'table-log', note: log, text: `${VITALS}: the HP cell "${u.cell}" for [[${u.who}]] holds no number it can read (current/max or current): it starts from its note` });
+          warnings.push({ kind: 'table-log', note: log, text: `${VITALS}: the ${COLUMN_WORD[field]} cell "${u.cell}" for [[${u.who}]] holds no number it can read (current/max or current): it starts from its note` });
         }
         // `Unmasked this session`: `- [[Note]] as Name` unmasks, `- [[Note]] masked again` cancels.
         const unmasked = [];
@@ -626,7 +675,7 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
             warnings.push({ kind: 'table-log', note: log, text: `${SIDES_SET}: "${b.text.trim()}" names no side the sheet reads (foe, ally or neutral); that side is not carried` });
           } else sidesSet.push({ note, side });
         }
-        read.push({ log, hp, blank, unmasked, sidesSet });
+        read.push({ log, figs, blank, unmasked, sidesSet });
         return true;
       }
       return false;
@@ -665,15 +714,22 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
       of(note, copy = 1) {
         const id = copy > 1 ? `${note}#${copy}` : note;
         if (!found.has(id)) {
-          let hit = null;
-          for (let i = 0; hit === null && (i < read.length || readNext()); i++) {
-            const h = read[i].hp;
-            // a blank row of this copy's own: nothing recorded here, never the copy-less row instead
-            if (!h.has(id) && read[i].blank.has(id)) continue;
-            const k = h.has(id) ? id : note;
-            if (h.has(k)) hit = { hp: h.get(k), log: read[i].log };
+          const hit = {};
+          for (const f of CARRIED) {
+            for (let i = 0; !hit[f] && (i < read.length || readNext()); i++) {
+              const h = read[i].figs[f];
+              // a blank row of this copy's own: nothing recorded here, never the copy-less row instead
+              if (!h.has(id) && read[i].blank[f].has(id)) continue;
+              const k = h.has(id) ? id : note;
+              if (h.has(k)) hit[f] = { fig: h.get(k), log: read[i].log };
+            }
           }
-          found.set(id, hit);
+          let got = null;
+          if (Object.keys(hit).length) {
+            got = { hp: hit.hp ? hit.hp.fig : null, log: hit.hp ? hit.hp.log : null };
+            for (const f of CARRIED) if (f !== 'hp' && hit[f]) got[f] = hit[f].fig;
+          }
+          found.set(id, got);
         }
         return found.get(id);
       },
@@ -687,11 +743,12 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
     let dir = chapter ? path.posix.dirname(chapter) : null;
     if (!dir || dir === '.') {
       dir = null;
-      for (let d = path.posix.dirname(plan); d && d !== '.' && !d.startsWith('..'); d = path.posix.dirname(d)) {
+      for (let d = plan ? path.posix.dirname(plan) : null; d && d !== '.' && !d.startsWith('..'); d = path.posix.dirname(d)) {
         if (index.notes().some((n) => n.startsWith(`${d}/Sessions/`))) { dir = d; break; }
       }
     }
     if (!dir) {
+      if (!plan) return empty;
       warnings.push({ kind: 'no-chapter', note: plan, text: 'the Plan names no chapter and sits in no chapter folder: if you run long, the page has nothing to fall back on' });
       return empty;
     }
@@ -721,4 +778,4 @@ function readRunSheet(vaultPath, planPath, { party = [], deps } = {}) {
   }
 }
 
-module.exports = { readRunSheet, completeness };
+module.exports = { readRunSheet, readSheet, completeness };

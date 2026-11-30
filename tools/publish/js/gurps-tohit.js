@@ -490,7 +490,6 @@
         perHit: rcl,
         bands,
         close: rapid && rapid.close ? Math.floor(rapid.mult / R.closeDamageDivisor) : null,
-        rclAssumed: ranged && w.noRcl === true && setRcl(w, st) === null && maxHits > 1,
         strong: !ranged && man === 'aos' ? [R.aosDamage, R.aosPerDie] : null,
         // Two weapons, Rapid Strike or All-Out Attack (Double): each attack that hits is rolled for.
         attacks: st.dual === true || (!ranged && (man === 'aodbl' || (st.rapid === true && man !== 'move'))),
@@ -656,15 +655,32 @@
   const pctWord = (x) => (x * 100).toFixed(x > 0.9995 || x < 0.0005 ? 0 : 1);
   const pct = (x) => (x * 100).toFixed(x > 0.9995 || x < 0.0005 ? 0 : 1) + '%';
 
+  // The site's sheet: its box and its data block, remembered under the site's key for this character.
   function mount() {
     const box = document.getElementById('tohit-calc');
     const blob = document.getElementById('gurps-tohit-data');
     if (!box || !blob) return;
     let data = null;
     try { data = JSON.parse(blob.textContent); } catch (e) { return; }
-    if (!isObj(data) || !Array.isArray(data.weapons) || !isObj(data.rules)) return;
+    if (!isObj(data)) return;
+    // Per campaign, so two sites on one origin with a character of the same name keep apart. A
+    // setup saved under the key from before campaigns were in it is read once, then saved under the new one.
+    const oldKey = 'tohit-calc:' + String(data.pc);
+    const storageKey = typeof data.campaign === 'string' && data.campaign ? 'tohit-calc:' + data.campaign + ':' + String(data.pc) : oldKey;
+    mountIn(box, data, { storageKey, oldKey });
+  }
+
+  // The calculator drawn into `box` (cleared first) from a data block. `storageKey`: where the setup is remembered,
+  // in this browser only (null or none: nothing is read or written); `oldKey`: a key read once when `storageKey`
+  // holds nothing. `narrow: true` gives the box its one-column layout whatever the window's width (the class
+  // th-narrow). `initial`: a starting state laid over the remembered or default one, through cleanState, so a value
+  // no control offers is dropped, never trusted. Returns whether it drew.
+  function mountIn(box, data, opts) {
+    const o = isObj(opts) ? opts : {};
+    if (!box || !isObj(data) || !Array.isArray(data.weapons) || !isObj(data.rules)) return false;
     data.weapons = data.weapons.filter((w) => isObj(w) && typeof w.key === 'string');
-    if (!data.weapons.length) return;
+    if (!data.weapons.length) return false;
+    if (o.narrow === true) box.classList.add('th-narrow');
     const R = data.rules;
     const { effective, outcome, odds, rangePenalty, aidsFor, conflicts, defaultState, cleanState, shotsFor, rclFor, DECEPTIVE_OFFERED, LOW, HIGH } = make(R);
     const DICE_WORD = R.dice + 'd6';
@@ -687,12 +703,11 @@
     }
 
     // ----- what is remembered: in this browser only, and never trusted -----
-    // Per campaign, so two sites on one origin with a character of the same name keep apart. A
-    // setup saved under the key from before campaigns were in it is read once, then saved under the new one.
-    const OLD_KEY = 'tohit-calc:' + String(data.pc);
-    const KEY = typeof data.campaign === 'string' && data.campaign ? 'tohit-calc:' + data.campaign + ':' + String(data.pc) : OLD_KEY;
+    const KEY = typeof o.storageKey === 'string' && o.storageKey ? o.storageKey : null;
+    const OLD_KEY = typeof o.oldKey === 'string' && o.oldKey ? o.oldKey : KEY;
     let fromOldKey = false;
     function readSaved() {
+      if (!KEY) return null;
       try {
         let raw = root.localStorage.getItem(KEY);
         if (raw === null || raw === undefined) { raw = root.localStorage.getItem(OLD_KEY); fromOldKey = KEY !== OLD_KEY && !!raw; }
@@ -701,10 +716,12 @@
       } catch (e) { return null; }
     }
     const saved = readSaved();
-    let state = cleanState(data, saved && saved.state);
+    const was = saved && saved.state;
+    let state = cleanState(data, isObj(o.initial) ? Object.assign({}, isObj(was) && !Array.isArray(was) ? was : {}, o.initial) : was);
     let open = {};
     if (saved && isObj(saved.open)) for (const g of Object.keys(TITLES)) if (typeof saved.open[g] === 'boolean') open[g] = saved.open[g];
     function write() {
+      if (!KEY) return;
       try { root.localStorage.setItem(KEY, JSON.stringify({ v: 1, state, open })); } catch (e) { /* storage is off: nothing is remembered */ }
     }
 
@@ -730,6 +747,12 @@
     const refs = {};
 
     const curWeapon = () => pickWeapon(data, state.weapon);
+    // The GM page's fight (#897 i): `opts.foes`, the fight's ticked foes in turn order, each { id, name, defences:
+    // [{ key, label, value }] } as the fight has them now. The player site passes none, and draws neither the list
+    // nor the damage line at the top. The pick is the page's for the open dialog only: never remembered.
+    const FOES = Array.isArray(o.foes) ? o.foes.filter((f) => isObj(f) && typeof f.id === 'string' && typeof f.name === 'string') : null;
+    const foePick = { id: '', kind: null, auto: false };
+    let foeChipsEl = null;
 
     // The Combat tab's own to-hit cell holds the live level (the encumbrance script changes it).
     // The weapon's row is the nth row of its name in its own table (Melee Attacks or Ranged Attacks).
@@ -861,8 +884,8 @@
       const opts = sf.options.map((n) => [n, sf.mult > 1 ? n + '×' + sf.mult + ' (' + n * sf.mult + ')' : String(n)]);
       return pick('shots', 'Shots fired', opts);
     }
-    // Rcl: the row's to start, else 1 marked as not on the sheet; what the player sets is kept for
-    // this weapon and counts the hits.
+    // Rcl: the row's to start, else 1 (no Rcl listed is Rcl 1, B271, B373); what the player sets is
+    // kept for this weapon and counts the hits.
     function rclField(w) {
       const id = weaponId(w);
       const inp = h('input', { type: 'number', inputmode: 'numeric', id: 'th-rcl', min: 1, max: 99 });
@@ -876,9 +899,68 @@
       // clearing the box to type a new number must not refill it.)
       inp.addEventListener('change', () => { inp.value = String(rclFor(w, state)); });
       refs.rcl = inp;
-      return wrap('rcl', 'Rcl' + (w.noRcl === true ? ' (not on the sheet)' : ''), inp);
+      return wrap('rcl', 'Rcl', inp);
     }
 
+    // ----- the GM page's foe list (#897 i) -----
+    // A foe's defences now, a Parry never against a ranged attack (B376: no parry against a beam or bullet)
+    const foeDefs = (f, ranged) => (Array.isArray(f.defences) ? f.defences : [])
+      .filter((d) => isObj(d) && typeof d.value === 'number' && Number.isFinite(d.value))
+      .map((d) => ({ key: String(d.key), label: String(d.label || d.key), value: d.value, ok: !(ranged && d.key === 'parry'), used: d.used === true }));
+    // the best defence the foe can still use: never a Parry against a ranged attack, never a Block already used
+    const bestDef = (f, ranged) => foeDefs(f, ranged).filter((d) => d.ok && !d.used).reduce((b, d) => (!b || d.value > b.value ? d : b), null);
+    // A defence the list picked by itself follows the weapon and the foe (CodeRabbit #908): re-chosen as the best one
+    // still allowed, or cleared when there is none. A defence typed (or a chip pressed) is the GM's and stays.
+    function reconcileFoe(ranged) {
+      if (!foePick.auto) return false;
+      const f = foeOf(foePick.id);
+      const b = f && bestDef(f, ranged);
+      const was = String(state.foe || '');
+      if (b) { state.foe = String(b.value); foePick.kind = b.key; } else { state.foe = ''; foePick.kind = null; foePick.auto = false; }
+      if (refs.foe) refs.foe.value = String(state.foe);
+      return was !== String(state.foe);
+    }
+    const foeOf = (id) => (FOES || []).find((f) => f.id === id) || null;
+    function setFoeDef(v, kind) {
+      state.foe = String(v);
+      if (refs.foe) refs.foe.value = String(v);
+      foePick.kind = kind;
+      changed();
+    }
+    function foeWho(ranged) {
+      const sel = h('select', { id: 'th-foewho' });
+      sel.appendChild(h('option', { value: '', text: 'No one picked: type a defence' }));
+      for (const f of FOES) sel.appendChild(h('option', { value: f.id, text: f.name }));
+      sel.value = foeOf(foePick.id) ? foePick.id : '';
+      sel.addEventListener('change', () => {
+        foePick.id = sel.value;
+        foePick.auto = Boolean(foeOf(sel.value));
+        if (!foePick.auto) foePick.kind = null;
+        else if (!reconcileFoe(ranged) && !foePick.kind) foePick.auto = false;
+        changed();
+        drawFoeChips(ranged);
+      });
+      return wrap('foewho', 'Which foe', sel);
+    }
+    function drawFoeChips(ranged) {
+      const el = foeChipsEl && foeChipsEl.isConnected !== false ? foeChipsEl : h('div', { class: 'th-f th-foechips', id: 'th-foechips', role: 'group', 'aria-label': 'Its defences' });
+      foeChipsEl = el;
+      clear(el);
+      const f = foeOf(foePick.id);
+      if (!f) { el.appendChild(h('span', { class: 'th-from', text: 'Pick a foe to see its defences.' })); return el; }
+      const defs = foeDefs(f, ranged);
+      const typed = String(refs.foe ? refs.foe.value : state.foe).trim();
+      for (const d of defs) {
+        const on = foePick.kind === d.key && typed === String(d.value);
+        const b = h('button', { type: 'button', class: 'th-chip' + (d.used ? ' th-used' : ''), id: 'th-foedef-' + d.key, 'aria-pressed': on ? 'true' : 'false', text: d.label + ' ' + d.value + (d.used ? ' (used)' : '') });
+        if (!d.ok) b.disabled = true;
+        b.addEventListener('click', () => { if (!d.ok) return; foePick.auto = false; setFoeDef(d.value, d.key); drawFoeChips(ranged); });
+        el.appendChild(b);
+      }
+      if (ranged && defs.some((d) => d.key === 'parry')) el.appendChild(h('span', { class: 'th-from', id: 'th-noparry', text: 'No parry against a beam or bullet.' }));
+      if (!defs.length) el.appendChild(h('span', { class: 'th-from', text: 'No defences on its row yet.' }));
+      return el;
+    }
     function groupFields(id, w) {
       const ranged = w.type === 'ranged';
       const gravityTick = isObj(data.gravity) && num(data.gravity.dx) ? tick('gravity', typeof data.gravity.label === 'string' ? data.gravity.label : 'Gravity') : null;
@@ -926,8 +1008,15 @@
         case 'you':
           return (ranged ? [] : [pick('posture', 'Your posture', [[0, 'Standing'], [R.posture.low, 'Crouching, kneeling, sitting ' + sgn(R.posture.low)], [R.posture.prone, 'Crawling or lying ' + sgn(R.posture.prone)]], { parse: numeric })])
             .concat([pick('shock', 'Shock from last turn', SHOCK, { parse: numeric }), numBox('other', 'Anything else (+/−)', -30, 30, '0', { signed: true })]);
-        default:
-          return [numBox('foe', 'Active defence (optional)', LOW, 40, '')];
+        default: {
+          const defBox = numBox('foe', 'Active defence (optional)', LOW, 40, '');
+          if (!FOES || !FOES.length) return [defBox];
+          // typing a defence wins over the pick: the chips let it go
+          refs.foe.addEventListener('input', () => { foePick.kind = null; foePick.auto = false; drawFoeChips(ranged); });
+          reconcileFoe(ranged);
+          refs.foe.value = boxVal(state.foe);
+          return [foeWho(ranged), drawFoeChips(ranged), defBox];
+        }
       }
     }
 
@@ -965,6 +1054,8 @@
     const linesEl = h('tbody', { id: 'th-lines' });
     const notesEl = h('div', { class: 'th-notes', id: 'th-notes' });
     const dmgEl = h('div', { class: 'th-dmg', id: 'th-dmg' });
+    // on the GM page, the damage to roll at the top, beside the roll, so it is in view from the start (#897 i)
+    const dmgHead = FOES ? h('p', { class: 'th-dmghead', id: 'th-dmghead' }) : null;
     const resetBtn = h('button', { type: 'button', id: 'th-reset', text: 'Reset' });
     const big = (k, v) => h('div', {}, [h('div', { class: 'th-k', text: k }), v]);
 
@@ -980,6 +1071,7 @@
           h('div', { class: 'th-stick' }, [big('Roll', rollEl), big('Hit', hitEl),
             h('div', { class: 'th-sub' }, [big('Critical', critEl), big('Fumble', fumbleEl)])]),
         ]),
+        dmgHead,
         liveEl,
         stripEl,
         h('table', { class: 'th-lines' }, [linesEl]),
@@ -1067,7 +1159,7 @@
       }
       weaponSel.value = weaponId(w);
       wline.textContent = res.type === 'ranged'
-        ? ['Acc ' + int(w.acc, 0, 99), 'RoF ' + rofText(w), w.noRcl === true ? '' : 'Rcl ' + int(w.rcl, 1, 99, 1), 'Bulk −' + Math.abs(int(w.bulk, -99, 99)), String(w.range || '')].filter(Boolean).join(' · ')
+        ? ['Acc ' + int(w.acc, 0, 99), 'RoF ' + rofText(w), 'Rcl ' + int(w.rcl, 1, 99, 1), 'Bulk −' + Math.abs(int(w.bulk, -99, 99)), String(w.range || '')].filter(Boolean).join(' · ')
         : String(w.damage || '');
 
       const c = conflicts(state);
@@ -1134,6 +1226,16 @@
     // The damage rolls to make: what to roll, and how many times. It never rolls them.
     function drawDamage(dm) {
       clear(dmgEl);
+      if (dmgHead) {
+        const w = curWeapon();
+        // as the detail lines say it (CodeRabbit #908): a damage cell with no dice is no roll
+        const rolls = dm && !dm.none && (!dm.text || dm.rolled);
+        const what = !dm || dm.none ? 'No roll, so no damage to roll'
+          : rolls ? 'On a hit, roll ' + (dm.text || "the weapon's damage")
+            : 'On a hit: ' + dm.text + (dm.slam ? ' (slam damage: see the slam rules, B371)' : ' (no damage roll)');
+        const rapid = rolls && dm.bands && dm.bands.length ? '. Rapid fire: one more hit for each ' + dm.perHit + ' you make it by, up to ' + dm.maxHits + ': see below' : '';
+        dmgHead.textContent = what + (w && w.name ? ' (' + w.name + ')' : '') + rapid;
+      }
       if (!dm) return;
       if (dm.none) {
         dmgEl.appendChild(h('p', { class: 'th-dmg-how', text: 'No roll, so no damage to roll.' }));
@@ -1156,7 +1258,6 @@
       // All-Out Attack (Strong) adds to damage, so it is said only where there is damage to add to.
       if (dm.strong && (roll || dm.slam)) line('th-dmg-strong', 'All-Out Attack (Strong): add ' + sgn(dm.strong[0]) + ' to that damage, or ' + sgn(dm.strong[1]) + ' a die if better.');
       if (dm.close) line('th-dmg-close', 'Close range: each hit does ' + dm.close + ' times the damage, and the target\'s DR counts ' + dm.close + ' times against it.');
-      if (dm.rclAssumed) line('th-dmg-how', 'The sheet gives no Rcl, so this counts Rcl 1: set the real one beside Shots fired.');
     }
 
     weaponSel.addEventListener('change', () => {
@@ -1175,6 +1276,8 @@
       state = defaultState(data);
       state.weapon = keep;
       state.rcl = rcl;
+      // the picked foe goes too, or its defence comes back on the rebuild (CodeRabbit #908)
+      foePick.id = ''; foePick.kind = null; foePick.auto = false;
       open = {};
       rebuild();
       changed();
@@ -1190,7 +1293,9 @@
         if (cell) obs.observe(cell, { childList: true, characterData: true, subtree: true });
       }
     }
+    return true;
   }
+  api.mountIn = mountIn;
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
   else mount();

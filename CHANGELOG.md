@@ -9,6 +9,140 @@ Releases before 1.11.0 are in [docs/history/changelog-archive.md](docs/history/c
 
 ---
 
+## [1.12.167] — 2026-11-30
+
+### Fixed
+
+- The run sheet: on a Call of Cthulhu NPC's one-line stats, a figure written in words (`Damage Bonus +1D4`, `Dexterity 60`) is read as its own figure with only spaces before it, instead of being swallowed into the armour before it (#927). Publish tool 1.70.84.
+
+## [1.12.166] — 2026-11-29
+
+### Fixed
+
+- The run sheet: the players' screen shows more than one place at once. Show on a place puts it up as its own panel, beside the others, with or without PCs there; its ✕ (or On screen ✓) takes it off, and PCs moved there join it. "Behind" keeps the old way, the place behind the focused panel. Fight here where nobody stands holds the turn order on the place's own panel, and no longer replaces the party's place; the panel stays up after End fight until its ✕. A place put up this way counts as seen, so wrap-up offers to publish it.
+
+## [1.12.165] — 2026-11-29
+
+### Fixed
+
+- The run sheet: a Call of Cthulhu NPC note that writes its characteristics on one line (`STR 70 CON 70 DEX 60`, with spaces, commas or full stops) gives the fight row every figure, its DEX for turn order included, not just the first (#906). Publish tool 1.70.82.
+
+## [1.12.164] — 2026-11-29
+
+### Changed
+
+- The run sheet: Undo now takes back a whole group or beat join too (the rows it brought, anyone it ticked in from the bench, its groups and its threshold lines), until someone it brought in is touched. Publish tool 1.70.81.
+
+## [1.12.163] — 2026-11-29
+
+### Fixed
+
+- The run sheet with no Plan: when prep files tonight's session in a new chapter while the sheet is open, the Table Log goes beside that index instead of making a second index for the same night. A vault that cannot be read as the sheet opens never has an older session taken as tonight's. Publish tool 1.70.80.
+
+## [1.12.162] — 2026-11-29
+
+### Fixed
+
+- A click in the GURPS sheet's HP or FP box, or the run sheet's "How many" box, places the cursor instead of stepping the number (Linux and Windows Chrome drew a spinner over those narrow boxes). Letters typed into the HP or FP box are dropped, so the box always shows the figure the sheet uses. Publish tool 1.70.79.
+
+## [1.12.161] — 2026-11-29
+
+### Fixed
+
+- On Windows, starting the GM site server in the background no longer stops at once with "could not write its record (EPERM)" when the start reads the record as the server writes it (#909). Publish tool 1.70.78.
+
+## [1.12.160] — 2026-11-29
+
+### Fixed
+
+- The run sheet: arrowing through a fight row's status list on Windows or Linux no longer adds a status per key press. Enter, or leaving the list, adds the one shown; Esc puts it back.
+
+## [1.12.159] — 2026-11-28
+
+### Added
+
+- Run sheet, players' screen: in a fight the turn order is a panel of its own, an equal share of the screen, laid out like the player site's party roster (portraits, Speed, HP and FP bars, Move, Dodge for GURPS; each system its own columns). Foes show a wound in words, never their numbers, and the seen ones stand on the place panel too.
+- Run sheet: after adding new foes, one strip gives them all the same quick figures; Enter applies, Later skips it.
+- Run sheet: a group note's stat lines (a gang, a hospital's staff) are offered as foe rows to tick in, from Add by name or the fight's own button (#880).
+- To-hit on the GM page: pick which foe from the fight to fill its defence, and the damage to roll is shown from the start.
+- No-Plan run sheet: "Show on players' screen" on the crew's row puts them up where the record has them.
+
+### Changed
+
+- A foe added with "+ New" is seen by name on the players' screen unless added hidden; its seen switch works both ways. A foe's statuses now show on the players' screen too, typed ones included.
+- The Add button says what it will add; typed words never pick someone by the middle of an alias, and a named NPC is added once.
+- The order's heading is the system's own ("Turn order by Basic Speed" for GURPS, "Turn order by DEX" for CoC).
+- Opening a fight column never folds the other: with no room it opens over the order, and its Fold closes it. GURPS's damage box is narrower, its whole hint in its title.
+- The jot buttons name who dropped and use a Plan's words only on a Plan. The to-hit calculator shows a weapon with no Rcl as Rcl 1.
+
+### Fixed
+
+- "+ manoeuvre" on the acting PC's row opens that PC's manoeuvres (#897).
+- The damage box says what it takes for GURPS and D&D.
+
+## [1.12.154] — 2026-11-28
+
+### Fixed
+
+- A site with one palette (your own colours, or no genre) stays in that palette's light or dark on every reader's screen, so a GURPS sheet's shaded rows (hit locations, encumbrance) no longer turn pale and unreadable on a dark site when the reader's computer is in light mode.
+
+## [1.12.153] — 2026-11-28
+
+### Changed
+
+- Wrap-up links the notes its open threads name, even in plain words ("the van", kept as the link's text), so the run sheet's Possible scenes joins two threads about the same thing into one card.
+
+## [1.12.152] — 2026-11-28
+
+### Fixed
+
+- The run sheet: a D&D foe written `HP 6/9` (current over maximum) starts its fight row at 6 of 9, not full at 6.
+
+## [1.12.151] — 2026-11-27
+
+### Added
+
+- The run sheet opens with no Plan, from the last Wrap-Up: what's coming up, the open threads as cards ranked around where the crew is, and fights anywhere. It files the session and its Table Log on the first thing that happens at the table.
+
+### Changed
+
+- The run sheet: the players' column folds outside a fight, one find box (/) for people and places, a jot says where it landed, Enter in Move them makes a typed new place, a point's mark clears with a second click (missed and overtaken have their own buttons), and a click outside the drawer closes it.
+
+## [1.12.150] — 2026-11-25
+
+### Fixed
+
+- The at-table inbox no longer needs restarting every 30 minutes: the watcher runs as a background command with no time limit and wakes the loop only when a player sends something (#884).
+- `inbox watch --status` says whether the watcher is running; `inbox watch --stop` stops it, makes sure it ended and clears its files. One watcher runs per site, and a reply sent while none is running says so.
+
+## [1.12.149] — 2026-11-25
+
+### Added
+
+- Call of Cthulhu and GURPS games get the run sheet's Fight button (#556 step 6b), each with its own rows, words and order (DEX; Basic Speed, fixed after Start). Foes are never put Out at 0: a card raises what a hit owes (wounds, death checks, knockdown, SAN) and the GM taps the outcome.
+- Damage does the sums: a GURPS hit typed as damage, type and place takes off DR, multiplies and shows its working; a Call of Cthulhu hit takes dice, damage bonus and armour.
+- Call of Cthulhu melee and firearms on the target's row: Dodge or Fight Back with the outnumbered die, and chips for range, aim, point blank, several shots and Regency flintlocks.
+- GURPS rows show this turn's Dodge, Parry and Block (a tap rolls one), a manoeuvre chip, and spells paid from FP or the Energy Reserve; a PC's weapon or a typed skill opens the to-hit calculator.
+- Physical dice count: a small box beside every Roll takes the number rolled at the table, judged like a server roll and logged as typed.
+- People a fight beat names without a stat block get a blank row to type into, in every system. Publish tool 1.70.66.
+
+### Changed
+
+- Hit location is one list, Torso first, with Martial Arts's extra places, on the run sheet, the player site and the skill's combat reference (there, each place's penalty and page).
+- The Table Log keeps each system's vitals (Call of Cthulhu HP, MP, SAN and Luck; GURPS HP and FP) and wrap-up writes them to the sheets, with the Energy Reserve held through the night; a Call of Cthulhu or GURPS run sheet uses its own words throughout.
+- Nothing in a fight waits on anything else: any card line can be skipped, any manoeuvre or chip set by hand, and a fight left at any point.
+- Tab and typing hold the rows still, Same for all says how many rows it filled, and a D&D initiative with decimals is refused rather than cut.
+- Call of Cthulhu rows fit one line, so the run list stays open at 1449 wide: SAN only on PCs and allies, MP only for characters with spells (both in the panel), one dice button, the attacker's typed roll on its own row, long names cut with "…". D&D's and GURPS's rows are unchanged but for a lair row's title.
+- A foe made up at the table asks for its quick figures first (GURPS: Speed, Skill, defences, HP; Call of Cthulhu: DEX, Fighting, Dodge, HP).
+
+### Fixed
+
+- Call of Cthulhu NPC figures are read from more block shapes (Skills and Weapons sections, tables, bold pairs), a Regency gun with no malfunction figure uses the book's 95, and a row added mid-fight takes its place by DEX.
+- The combat reference corrects GURPS wounding, stun and knockdown, and Call of Cthulhu's Dying, several shots and Prone (#874, #875).
+- Smaller fixes: Table Log figures select on click, Luck above 99 is refused, a Plan's roster reads more `Sheet:` shapes, cards, focus and the pane split hold still, and PCs' Parry lines, Threads and note names show as they should.
+- A GURPS roll of 17 fails at any target; a foe's pool written `4/12` starts at 4; a CoC weapon row whose Skill says Firearms is a gun, and two guns sharing a skill are both kept; a dead foe with a stat block gets no row.
+- Same for all keeps a spent pool spent and works Tired out again; No DB never waits on an unreadable DB; a blanked End of the night figure stays cleared; To-hit's level box no longer steps to 1 on a click; wrap-up never clears a CoC status the log does not name.
+
 ## [1.12.148] — 2026-11-25
 
 ### Fixed
