@@ -11,6 +11,7 @@
 const pt = require('./plan-text');
 const fate = require('../fate');
 const { stemOf } = require('./notes');
+const { nameList, gmAliasList } = require('../processor');
 const { beatKeys, itemKeys } = require('./keys');
 const { playAsOf } = require('./people-from-notes');
 const { parseWikilink } = require('../wikilink');
@@ -125,6 +126,56 @@ function splitGm(body) {
   };
 }
 
+// A scene note written in sections (Ant, 2026-12-01: Canticle's Sunday Drive kept its If-table, its people and its
+// duel under `##` headings, and the sheet read none of it): a heading that names one of the scene's blocks reads as
+// that block's bold head (`## If the players...` as `**If the players...**`), and `## Situation` or `## Starts it`
+// takes its paragraph as the field's words. Any other heading stays, and its section shows under it on the page.
+// Only the blocks and fields the GM page alone reads (Codex): never Place (the players' screen captions it), Trigger or
+// Then (a planned beat shows neither), or a hub's routing heads (they would re-key saved spots).
+const HEADING_BLOCKS = new Set(['npcs', 'who', "who's here", 'points to land', 'if the players', 'treasure', 'complications']);
+const HEADING_FIELDS = new Set(['situation', 'starts it']);
+function headingsAsLabels(md) {
+  const lines = String(md || '').split('\n');
+  const out = [];
+  let fence = null; // the open code fence's marker: nothing inside one is read (PRENTICE)
+  let titled = false;
+  for (let i = 0; i < lines.length; i++) {
+    // CommonMark: a fence closes on the same character, at least as long, with nothing after it (CodeRabbit: a
+    // four-backtick example may hold a three-backtick line)
+    const f = lines[i].match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      out.push(lines[i]);
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+      continue;
+    }
+    if (f && !(f[1][0] === '`' && f[2].includes('`'))) { fence = f[1]; out.push(lines[i]); continue; }
+    // the scene's own `# title` is the beat's title already: not left to stand alone in its text (PRENTICE)
+    if (!titled && /^#[ \t]+\S/.test(lines[i])) { titled = true; continue; }
+    const h = lines[i].match(/^#{2,4}[ \t]+(.+?)[ \t]*(?:#+[ \t]*)?$/);
+    const name = h ? h[1].replace(/[*_]/g, '').trim() : '';
+    const key = blockKeyOf(name);
+    if (h && HEADING_BLOCKS.has(key)) { out.push(`**${key === "who's here" || key === 'who' ? 'NPCs' : name}**`); continue; }
+    if (h && HEADING_FIELDS.has(key)) {
+      let j = i + 1;
+      while (j < lines.length && !lines[j].trim()) j++;
+      const para = [];
+      // a plain paragraph only: a fence, a table, a list, a quote, a heading, a bold label or a picture ends it, so no
+      // label (a Keeper map's) is ever joined into the line before it (Codex)
+      while (j < lines.length && lines[j].trim() && !/^\s*(```|~~~|\||[-*+]\s|\d+[.)]\s|>|#{1,6}\s|\*\*|!\[\[)/.test(lines[j])) para.push(lines[j++].trim());
+      if (para.length) {
+        out.push(`**${name}:** ${para.join(' ')}`);
+        // a blank line keeps what stopped the paragraph (a picture) out of the field's words (CodeRabbit)
+        if (j < lines.length && lines[j].trim()) out.push('');
+        i = j - 1;
+        continue;
+      }
+    }
+    out.push(lines[i]);
+  }
+  return out.join('\n');
+}
+const blockKeyOf = (s) => String(s || '').trim().toLowerCase().replace(/(?:\.{3}|…)$/, '').replace(/:$/, '').trim();
+
 // 'planned' or 'contingency' for the two `##` sections beats are read from, else null.
 const sceneSection = (title) => ({ 'planned scenes': 'planned', 'contingency scenes': 'contingency' })[nameKey(title)] || null;
 
@@ -169,13 +220,15 @@ function readBeats(planBody, index) {
   }
 
   const beats = heads.map((h) => readBeat(h));
-  const keys = beatKeys(beats.map((b) => ({ title: b.title, contingency: b.contingency })));
+  const keys = beatKeys(beats.map((b) => ({ title: b.keyTitle || b.title, contingency: b.contingency })));
   beats.forEach((b, i) => {
     b.key = keys[i];
+    delete b.keyTitle;
     const whoKeys = itemKeys(b.key, 'who', b.who.map((w) => w.note || w.name));
     b.who.forEach((w, j) => { w.key = whoKeys[j]; });
     const spotKeys = itemKeys(b.key, 'spot', b.spots.map((s) => s.note || s.name));
     b.spots.forEach((s, j) => { s.key = spotKeys[j]; });
+    for (const s of b.spots) if (s.points) { const ks = itemKeys(s.key, 'pt', s.points.map((x) => x.text)); s.points.forEach((x, j) => { x.key = ks[j]; }); }
     const arrKeys = itemKeys(b.key, 'arrive', b.arrivals.map((a) => a.text));
     b.arrivals.forEach((a, j) => { a.key = arrKeys[j]; });
     for (const [field, kind, textOf] of [['points', 'pt', (x) => x.text], ['treasure', 'loot', (x) => x.text], ['ifs', 'if', (x) => x.do]]) {
@@ -186,7 +239,7 @@ function readBeats(planBody, index) {
   // Keys first in each object, in the model's field order.
   const ordered = beats.map((b) => ({
     key: b.key, title: b.title, contingency: b.contingency, sceneNote: b.sceneNote, place: b.place, placeText: b.placeText, placeFrom: b.placeFrom,
-    spots: b.spots.map((s) => ({ key: s.key, name: s.name, note: s.note, md: s.md, people: s.people })),
+    spots: b.spots.map((s) => ({ key: s.key, name: s.name, note: s.note, md: s.md, people: s.people, ...(s.points ? { points: s.points.map((x) => ({ key: x.key, text: x.text, box: x.box })) } : {}) })),
     situation: b.situation, startsIt: b.startsIt, readAloud: b.readAloud, gmNotes: b.gmNotes,
     complications: b.complications, trigger: b.trigger, then: b.then,
     who: b.who.map((w) => ({ key: w.key, note: w.note, name: w.name, knownAs: w.knownAs, count: w.count, wants: w.wants, playAs: w.playAs, dead: w.dead })),
@@ -200,8 +253,12 @@ function readBeats(planBody, index) {
   // `sections[i]` is the `##` title beat i was read under.
   return { beats: ordered, sections: heads.map((h) => h.section), claimed, preamble, warnings };
 
+  // A file's name as words: underscores spaced, a scene note's Scene_ prefix gone.
+  function tidyStem(n) { return String(n || '').replace(/^Scene[_\s]+/i, '').replace(/_/g, ' ').trim(); }
+
   function readBeat({ heading, text: planText, contingency }) {
     let title = heading.replace(SCENE_N, '').trim();
+    let keyTitle = null; // what the beat's key is made from, when the shown title is the scene note's own
     let sceneNote = null;
     let gmNotes = '';
     let text = planText;
@@ -222,9 +279,19 @@ function readBeats(planBody, index) {
         const note = index.read(sceneNote);
         noteFm = note.fm || {};
         const { pub, gm } = splitGm(note.body);
+        // the scene's own name, never its file's (#950: "Scene_Roys_Register" on the sheet): its title or name, else
+        // its first heading, else the file name without the Scene_ prefix, spaced
+        if (!l.display) {
+          const own = [noteFm.title, noteFm.name].find((v) => typeof v === 'string' && v.trim());
+          const h1 = (pub.match(/^#\s+(.+?)\s*#*\s*$/m) || [])[1];
+          const named = own ? own.trim() : h1 ? h1.replace(/[*_`]/g, '').trim() : tidyStem(l.name);
+          // the key keeps the link's own words, so a saved state's positions and panels still find their beat (Codex)
+          if (named) { keyTitle = title; title = named + (mark ? ` (${mark[1].toLowerCase()})` : ''); }
+        }
         gmNotes = gm;
-        text = pub ? `${pub}\n\n${planText}` : planText;
-        planStart = pub ? pub.split('\n').length + 1 : 0;
+        const own = headingsAsLabels(pub);
+        text = own ? `${own}\n\n${planText}` : planText;
+        planStart = own ? own.split('\n').length + 1 : 0;
       }
     }
 
@@ -566,6 +633,65 @@ function readBeats(planBody, index) {
       return out;
     };
     const points = listOf('Points to land');
+    // A place's own Points to land: `**Points to land** (at <place>)` and its bullets. They go on the place whose
+    // name matches exactly once "at/in/by", "the" and case are set aside, never on the beat; a heading that names
+    // no place of this scene, or has no bullets, is left as read before (in extra), never dropped or guessed at.
+    const placeKey = (n) => String(n || '').toLowerCase().replace(/[\u2019']/g, "'").replace(/^(?:at|in|by)\s+/, '').replace(/^the\s+/, '').replace(/\s+/g, ' ').trim();
+    // A name as the reader shows it (an underscored stem reads with spaces), then placeKey's words.
+    // Only a real note extension (`.md`) is a file's: a full stop inside a name is the name's ("St. Mary's Chapel", Sol
+    // review I3), never an extension to cut.
+    const nameWords = (n) => placeKey(String(n || '').trim().replace(/\.md$/i, '').replace(/_+/g, ' ').replace(/\s+/g, ' ').trim());
+    // The names a place answers to: as its bullet names it, and (when it links a note) the note's own name, stem and aliases.
+    const namesOfSpot = (sp) => {
+      const out = [nameWords(sp.name)];
+      if (sp.note && index.has(sp.note)) {
+        const fm = index.read(sp.note).fm || {};
+        out.push(nameWords(stemOf(sp.note)), nameWords(index.nameOf(sp.note)));
+        for (const a of [...nameList(fm.aliases), ...gmAliasList(fm)]) out.push(nameWords(a));
+      }
+      return out.filter(Boolean);
+    };
+    // A heading's place: a `[[link]]` (its note, and the words it shows) or plain words (the note they resolve to, if any).
+    const headOf = (raw) => {
+      const text = String(raw || '').trim().replace(/^(?:at|in|by)\s+/i, '');
+      const lm = text.match(/^\[\[([^\]]+)\]\]$/);
+      if (lm) {
+        const l = linkParts(lm[1]);
+        return { note: index.resolve(l.target), link: true, words: [nameWords(l.display), nameWords(l.name)].filter(Boolean) };
+      }
+      return { note: index.resolve(text), words: [nameWords(text)].filter(Boolean) };
+    };
+    lines.forEach((line, i) => {
+      if (fenced[i]) return;
+      // The outer parentheses: a place's own name may hold some (`Quay (Upper)`).
+      const m = line.match(/^\*\*Points to land:?\*\*[ \t]*\((.*)\)[ \t]*$/i);
+      if (!m) return;
+      const head = headOf(m[1]);
+      if (!head.note && !head.words.length) return;
+      // A linked heading goes on the place with its note; names decide only when no place has it. Plain words
+      // stay names, so a name two places answer to stays ambiguous.
+      const byNote = head.link && head.note ? spots.filter((x) => x.note === head.note) : [];
+      const hits = byNote.length ? byNote : spots.filter((x) => namesOfSpot(x).some((n) => head.words.includes(n)));
+      if (hits.length !== 1) return;
+      let end = i;
+      let j = i + 1;
+      while (j < lines.length && isBlank(lines[j])) j++;
+      for (; j < lines.length && !fenced[j]; j++) {
+        // an indented line carries on the item above it; an indented table row is no part of the list (pt.bullets drops
+        // it), so it ends the list and stays in the scene's own text (CodeRabbit round 3)
+        if (pt.BULLET.test(lines[j]) || (/^\s+[^\s|]/.test(lines[j]) && end > i)) { end = j; continue; }
+        // A blank line between two bullets keeps the list going; before anything else it ends it.
+        if (!isBlank(lines[j]) || end === i) break;
+        let k = j;
+        while (k < lines.length && isBlank(lines[k])) k++;
+        if (k >= lines.length || fenced[k] || !pt.BULLET.test(lines[k])) break;
+        j = k - 1;
+      }
+      if (end === i) return;
+      const items = offset(pt.bullets(lines.slice(i + 1, end + 1).join('\n')), i + 1);
+      hits[0].points = (hits[0].points || []).concat(items.map((x) => ({ text: x.text, box: x.box })));
+      claim(i, end);
+    });
     const treasure = listOf('Treasure');
     const ifs = [];
     for (const b of blocksOf('If the players')) {
@@ -623,10 +749,10 @@ function readBeats(planBody, index) {
     }
 
     return {
-      type, arrivals, title, contingency, sceneNote, place, placeText, placeFrom, spots, situation, startsIt, readAloud, gmNotes,
+      type, arrivals, title, keyTitle, contingency, sceneNote, place, placeText, placeFrom, spots, situation, startsIt, readAloud, gmNotes,
       complications, trigger, then, who, points, ifs, treasure, handouts, entities, extra,
     };
   }
 }
 
-module.exports = { readBeats, sceneSection };
+module.exports = { readBeats, sceneSection, splitGm };

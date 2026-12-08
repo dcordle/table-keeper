@@ -129,6 +129,9 @@ def _table_parser() -> argparse.ArgumentParser:
                     "progress, else the next open one")
     ap.add_argument("--port", type=int, help="the port on this computer "
                     "(default 4322)")
+    ap.add_argument("--lan", action="store_true",
+                    help="also serve it to the home network, so another "
+                    "computer there opens it at the address printed at start")
     ap.add_argument("--no-open", action="store_true", dest="no_open",
                     help="do not open the page in the browser")
     return ap
@@ -490,6 +493,13 @@ def _table_log_command(vault: str, index: str) -> list[str]:
             "--created-by", "run-sheet", "--write"]
 
 
+def _threads_command(vault: str) -> list[str]:
+    """The command whose JSON is the vault's open threads, for the run
+    sheet's Threads section (#919): the same list session-prep reads."""
+    return [sys.executable, str(Path(__file__).resolve()), "session-context",
+            os.path.abspath(vault), "--threads", "--json"]
+
+
 def _table_file_command(vault: str, number: object, chapter: object) -> dict[str, object]:
     """The command that files a session not in the vault yet, with its Table
     Log, as one batch. The run sheet adds `--title` and `--play-date` when
@@ -499,6 +509,15 @@ def _table_file_command(vault: str, number: object, chapter: object) -> dict[str
     if isinstance(chapter, str) and chapter:
         cmd += ["--chapter", Path(chapter).stem]
     return {"cmd": cmd, "takesTitle": True}
+
+
+def _weapons_args() -> list[str]:
+    """The GURPS weapon list the run sheet's weapon search reads (#917): the
+    skills' own copy, wherever this install keeps them, so a publish tool
+    fetched into the cache finds it too. None when this install has none."""
+    found = (install_layout.LAYOUT.shared.parent / "ttrpg-expert" / "systems"
+             / "gurps-4e" / "equipment-weapons.md")
+    return ["--weapons", str(found)] if found.is_file() else []
 
 
 def _table(args: list[str]) -> int:
@@ -512,6 +531,8 @@ def _table(args: list[str]) -> int:
         print("gma table: " + MISSING_TOOL, file=sys.stderr)
         return 1
     port = ["--port", str(opts.port)] if opts.port is not None else []
+    if opts.lan:   # the port is checked, and served, on every address
+        port.append("--lan")
     asked = ["--session", opts.session] if opts.session else []
     picked = _table_pick(tool, opts.vault, [*asked, *port])
     if picked is None:
@@ -533,6 +554,8 @@ def _table(args: list[str]) -> int:
         *(["--session", index] if isinstance(index, str) and index else []),
         *(["--party", json.dumps(party)] if party else []), *port,
         *(["--file-log", json.dumps(file_log)] if not picked.get("tableLog") else []),
+        "--threads-cmd", json.dumps(_threads_command(opts.vault)),
+        *_weapons_args(),
         *(["--no-open"] if opts.no_open else [])])
 
 

@@ -62,8 +62,10 @@ describe('run sheet handouts, party and people', () => {
     assert.strictEqual(ada.player, 'Pat');
     assert.strictEqual(ada.portrait, '_attachments/ada.png');
     assert.strictEqual(ben.portrait, null);
-    assert.strictEqual(ada.role, 'Scout');
-    assert.strictEqual(ada.moment, 'sees the tracks');
+    // the template's Spotlight row is the hook and what pulls: a Hook column is the PC's words, not a role (Session 17)
+    assert.strictEqual(ada.role, '');
+    assert.strictEqual(ada.moment, 'Scout · sees the tracks');
+    assert.deepStrictEqual(ada.parts.filter((x) => x.label === 'Hook' || x.label === 'Moment').map((x) => [x.label, x.text]), [['Hook', 'Scout'], ['Moment', 'sees the tracks']]);
     assert.match(ben.touch, /the letter/);
     assert.strictEqual(ada.arc, 'Testing. Next beat: the tracks.');
     assert.strictEqual(ben.arc, 'Secretive. Next beat: the letter.');
@@ -219,6 +221,42 @@ describe('run sheet handouts, party and people', () => {
     assert.strictEqual(r.pcs[0].arc, 'stage: call.');
   });
 
+  // Ant, Session 17: the PCs pane stacks each of the Plan's words under its own column's head, in the Plan's order
+  it('each Plan cell is a part labelled by its column', () => {
+    const { index } = setup();
+    const r = readPcs([
+      '## Spotlight Forecast', '', '| PC | Role | Moment | What pulls |', '|---|---|---|---|', '| [[Ada Moss]] | Scout | sees the tracks | her brother |', '',
+      '## Touchpoint Plan', '', '| PC | **Touchpoint** | Next beat |', '|---|---|---|', '| Ada | the letter | the gate |', '',
+      '## Spotlight', '', '- **Ada:** a bullet line', '',
+    ].join('\n'), index, [ADA]);
+    const ada = r.pcs[0];
+    assert.strictEqual(ada.role, 'Scout');
+    assert.deepStrictEqual(ada.parts.map((x) => [x.label, x.text]), [
+      ['Moment', 'sees the tracks'], ['What pulls', 'her brother'], ['Touchpoint', 'the letter'], ['Next beat', 'the gate'], ['Moment', 'a bullet line'],
+    ]);
+  });
+
+  it('a spotlight table whose second column is not a role keeps it as words', () => {
+    const { index } = setup();
+    const r = readPcs('## Spotlight Forecast\n\n| PC | Hook on the table | What pulls |\n|---|---|---|\n| [[Ada Moss]] | The drive | Surlish |\n', index, [ADA]);
+    assert.strictEqual(r.pcs[0].role, '');
+    assert.deepStrictEqual(r.pcs[0].parts.map((x) => x.label), ['Hook on the table', 'What pulls']);
+  });
+
+  it('a column head that only contains "role" is words, not the role', () => {
+    const { index } = setup();
+    const r = readPcs('## Spotlight Forecast\n\n| PC | Roleplay cue | Moment |\n|---|---|---|\n| [[Ada Moss]] | quiet | the tracks |\n', index, [ADA]);
+    assert.strictEqual(r.pcs[0].role, '');
+    assert.deepStrictEqual(r.pcs[0].parts.map((x) => x.label), ['Roleplay cue', 'Moment']);
+  });
+
+  // CodeRabbit (#966): a bold Role head is the role all the same
+  it('a **Role** head still reads as the role', () => {
+    const { index } = setup();
+    const r = readPcs('## Spotlight Forecast\n\n| PC | **Role** | Moment |\n|---|---|---|\n| [[Ada Moss]] | Scout | the tracks |\n', index, [ADA]);
+    assert.strictEqual(r.pcs[0].role, 'Scout');
+  });
+
   it('a bullet spotlight line is the moment', () => {
     const { index } = setup();
     const r = readPcs('## Spotlight Forecast\n\n- **Ada:** three shards in her coat\n', index, [ADA]);
@@ -253,6 +291,21 @@ describe('run sheet handouts, party and people', () => {
     const plan = '## Touchpoint Plan\n\n| PC | When | What | Who | Why |\n|---|---|---|---|---|\n| [[Ben Hart]] | scene 2 | the letter | Ash | it is his | \n';
     const r = readPcs(plan, index, [BEN]);
     assert.strictEqual(r.pcs[0].touch, 'scene 2 · the letter · Ash · it is his');
+  });
+
+  it('a Touchpoint column in the spotlight table fills touch, not moment', () => {
+    const { index } = setup();
+    const plan = '## Spotlight Forecast\n\n| PC | Role | Moment | Touchpoint |\n|---|---|---|---|\n| [[Ada Moss]] | Scout | sees the tracks | the rope she cut |\n| [[Ben Hart]] | Face | | the letter |\n';
+    const r = readPcs(plan, index, [ADA, BEN]);
+    const [ada, ben] = r.pcs;
+    assert.strictEqual(ada.touch, 'the rope she cut');
+    assert.strictEqual(ada.moment, 'sees the tracks', 'the Moment keeps its own text');
+    assert.strictEqual(ada.role, 'Scout');
+    assert.strictEqual(ben.touch, 'the letter');
+    assert.ok(!ben.moment, 'a blank Moment stays blank');
+    // no role column: the same split
+    const r2 = readPcs('## Spotlight Forecast\n\n| PC | **Touchpoint** | What pulls |\n|---|---|---|\n| [[Ada Moss]] | the rope | her brother |\n', index, [ADA]);
+    assert.deepStrictEqual([r2.pcs[0].touch, r2.pcs[0].moment], ['the rope', 'her brother']);
   });
 
   it('a bullet\'s parenthesis is kept unless it names the player', () => {
