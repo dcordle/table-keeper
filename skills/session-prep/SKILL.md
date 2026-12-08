@@ -490,8 +490,10 @@ go, Points to land, If the players..., Treasure, Complications) is
 `**X**` or `**X:**` at the left margin, never bulleted, never with a
 parenthesis in the bold. **Place:** is one link, which may be followed
 by words (`[[The Cloister]], the yard`), or just the words when no
-location note fits (`the drive ground beyond the camp`). **NPCs** holds everyone in the room, never everyone referred
-to; a lead of two links (`- **[[Sister Wren]] and [[Durgan Flintmere]]:**
+location note fits (`the drive ground beyond the camp`). **NPCs** holds every NPC and creature the notes put in this
+scene who is not in the party, silent ones included, never everyone referred to: someone who stayed
+behind or comes later is not listed. The party (the PCs and every `companion: true` NPC) is never
+listed: the GM places who of it shows up at the table. A lead of two links (`- **[[Sister Wren]] and [[Durgan Flintmere]]:**
 want ...`) is one person each, and a count goes in brackets after the link
 (`- **[[Ice Mephit]] (6):** ...`). **Treasure** (one item per bullet) goes on
 a fight or hoard beat. A hub is any scene holding a **Where they can
@@ -511,10 +513,12 @@ Place or NPCs.
 - [ ] A fact the GM must convey however the improv goes; the scene is
   done when these are ticked.
 **If the players...**
+
 | Do | Then |
 |---|---|
 | A choice the table may make | What the situation does in reply |
 | Nobody engages by [time] | What the NPCs do on their own |
+
 **Treasure**
 - An item the scene holds, one per bullet.
 **Complications**
@@ -537,7 +541,18 @@ blank line, not a bullet (a bullet is a place wherever it sits).
 - **Plain name:** the same, when no location note fits.
 - [what draws them there] — Scene 3
 - [[Scene note]] — a lead to a scene that has its own Place.
+
+**Points to land** (at Location)
+- [ ] The clue found there, the offer an NPC makes there, the hazard there.
 ```
+
+A thing the GM wants to land at a hub place is that place's own
+**Points to land** (at the place's name or its `[[link]]`, as its bullet gives it; an underscored note name is fine), not an
+If/Then row: the sheet reads it as that place's point, and the Table Log
+counts it. If/Then rows stay for true contingencies,
+where the players do something. The parenthesis goes after the bold,
+never inside it. A heading that names no place of the hub reads as
+plain text, so copy the name.
 
 A contingency scene, `### Title` under Contingency Scenes:
 

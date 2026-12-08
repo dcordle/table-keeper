@@ -198,3 +198,35 @@ test('nothing is read as a field from inside fenced code', () => {
   const claimed = t.labels(text).map((l) => ({ start: l.start, end: l.end }));
   assert.equal(t.unclaimed(text, claimed), `${F}**Situation:** fake\n> example\n${F}`.trim());
 });
+
+// Reviews of the Session 17 train: one CommonMark fence rule for every reader (a ```` example may hold a ``` line)
+test('a longer fence: no heading or label is read inside it', () => {
+  const md = ['## Situation', 'Rain.', '', '````md', '```', '## GM Notes', '**Place:** [[Secret Vault]]', '````', '', '## Then', 'On.'].join('\n');
+  assert.deepEqual(t.sections(md, 2).map((x) => x.title), ['Situation', 'Then']);
+  assert.deepEqual(t.fenceMask(md.split('\n')).map((x, i) => (x ? i : -1)).filter((i) => i >= 0), [3, 4, 5, 6, 7]);
+  assert.doesNotMatch(String(t.label(md, 'Place') || ''), /Secret/);
+  // a backtick run with a backtick after it is inline code, not a fence
+  assert.deepEqual(t.fenceMask(['```a` b', '## X']), [false, false]);
+});
+
+// CodeRabbit (#966): a closing fence indented four spaces is the block's text, not its end
+test('a closing fence is indented three spaces at most', () => {
+  const md = ['```md', '    ````', '**Place:** Decoy', '```', '**Place:** Real'].join('\n');
+  assert.match(String(t.label(md, 'Place') || ''), /Real/);
+});
+
+// PRENTICE (review of the #966 fixes): a list item's indented block closes on its own closer, a tab-indented one too,
+// so a GM Notes section after it is still found
+test('an indented fenced block in a list item closes, and what follows is read', () => {
+  for (const ind of ['    ', '\t']) {
+    const md = ['## Scenes', '- An example:', `${ind}\`\`\`md`, `${ind}**Place:** Decoy`, `${ind}\`\`\``, '', '**Place:** Real', '', '## GM Notes', 'Dead.'].join('\n');
+    assert.deepEqual(t.sections(md, 2).map((x) => x.title), ['Scenes', 'GM Notes'], JSON.stringify(ind));
+    assert.match(String(t.label(md, 'Place') || ''), /Real/);
+  }
+});
+
+// Codex (review of the #966 fixes): in a numbered list a fence opened at three spaces closes at four
+test('a numbered item\'s fence opened at three spaces closes at four', () => {
+  const md = ['1. Item', '   ```md', '   ## GM Notes x', '    ```', '', '## GM Notes', 'Dead.'].join('\n');
+  assert.deepEqual(t.sections(md, 2).map((x) => x.title).filter(Boolean), ['GM Notes']);
+});
