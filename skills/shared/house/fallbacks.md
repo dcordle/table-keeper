@@ -29,14 +29,17 @@ The first minute gives a choice, a question, a stake or a problem to act
 on. A quiet, tense start counts: a witness brings a death certificate
 dated tomorrow, a letter arrives dripping river water, a patron offers a
 bargain with a deadline. When the session must open with a briefing, make
-the briefing itself the live situation.
+the briefing itself the live situation. A sandbox session may skip the
+briefing and drop the group among a few prepared situations already in
+motion, letting them choose which to follow.
 
 ## Endings as states
 
-Prepare what the world looks like after each ending: clean success,
-success at a cost, a solution without combat, partial success, and
-failure or retreat. Any side can win, and a boss fight is one ending
-among several. Say what resolves the job and what remains in the world.
+Prepare what the world looks like after each ending the job can
+plausibly reach. Write as many endings as make sense for this job, with
+no fixed count, drawing on clean success, success at a cost, a solution
+without combat, partial success, and failure or retreat where they fit.
+Any side can win, and a boss fight is one ending among several. Say what resolves the job and what remains in the world.
 Keep a way home open even when the threat survives.
 
 ## Districts and nodes

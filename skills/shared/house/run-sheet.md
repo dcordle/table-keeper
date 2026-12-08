@@ -29,7 +29,7 @@ Name | Want | Secret | Voice | One line
 Goal, trigger, tactics, three ways to end it, who comes if it's loud.
 
 ## Endings
-Success, at a cost, no combat, retreat. Time held for the close.
+The endings this job can reach, each as a state. Time held for the close.
 
 ## If short on time
 First cut, safe close, spare situation.
