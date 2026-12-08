@@ -102,3 +102,10 @@ def test_record_may_name_a_repository():
                             "- **Where:** the vault folder\n"
                             "- **Repository:** owner/name")
     assert pc.check_text(text) == []
+
+
+def test_session_pacing_split_is_optional():
+    text = TEMPLATE.replace("- **World taste:** yes",
+                            "- **World taste:** yes\n"
+                            "- **Session pacing split:** 40 combat, 40 social, 20 exploration")
+    assert pc.check_text(text) == []

@@ -74,6 +74,10 @@ else in the doc is ignored by the checker, so a GM can add notes.
   briefing, `no` otherwise.
 - **Archive clues:** *optional*. How many optional larger-mystery clues a
   session may carry, such as `up to 1`.
+- **Session pacing split:** *optional*. A per-session target split, such
+  as `30 combat, 40 social, 20 exploration, 10 flex`, or blank for none.
+  The pacing route test compares each run to it as a target, never a
+  quota.
 - **Required elements:** *optional*. A comma list of what every session
   needs, such as `one combat, a hopeful beat, a non-combat ending`.
 
