@@ -86,6 +86,7 @@ SPEC = {
         "Other fights": (True, _other),
         "Monster hit points": (True, _hp),
         "Boss standard": (False, None),
+        "Rescaling": (False, {"never", "levers"}),
         "Risk note": (True, _risk),
     },
     "Travel": {
@@ -97,6 +98,7 @@ SPEC = {
         "Rumors per session": (True, _rumors),
         "World taste": (True, {"yes", "no"}),
         "Archive clues": (False, None),
+        "Session pacing split": (False, None),
         "Required elements": (False, None),
     },
     "Record": {

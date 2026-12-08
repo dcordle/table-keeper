@@ -18,6 +18,22 @@ this file where they say more.
 - File prep under the profile's session unit wherever the original skills
   ask for a chapter or a session.
 
+## Before drafting
+
+Answer these in a line each before drafting a session or a job, and skip
+any the campaign's own template already answers:
+
+- Why this place?
+- Why this threat: its motive, its method, and what blocks it?
+- Why this group of players?
+- Why now: the trigger, never the author's convenience?
+- What happens if nobody comes?
+- What do the players actually do, minute to minute?
+
+With `Creative lead` `shared`, ask the GM only about a gap that changes
+the design, and otherwise state an assumption and keep drafting. With
+`gm`, park the gaps as open questions.
+
 ## Standalone sessions
 
 For `open table` and `drop-in` formats:
@@ -82,6 +98,12 @@ For `open table` and `drop-in` formats:
   three clues gets more, or is handed over in the briefing and says so.
 - Each fact's clues are reachable within two or three moves of the
   group's first lead.
+- Tag each clue **fixed** or **portable**. A fixed clue is tied to a
+  thing or a place (a body, a ledger, a hidden room, a larger-mystery
+  clue the record anchors to a place) and stays there, even when the
+  group skips the place. A portable clue is a fact any plausible source
+  could give (a witness, a rumor, a second document). At the table only a
+  portable clue may move to another credible source when a route closes.
 - Every obstacle the session needs passed has three ways past.
 - At least one ending needs no combat.
 
@@ -137,11 +159,22 @@ changes the session being played.
 
 ## Encounters
 
+- Prepare each encounter with its objective, the opponents and why they
+  are there, terrain, trigger, telegraphed threats, tactics, morale and
+  retreat, other ways to solve it, and its consequences.
+- Check it before play against the actual stat blocks of the campaign's
+  edition, never mixing 2014 and 2024 rules: the action economy on each
+  side; for a solo boss, its durability against the party's damage, its
+  mobility, range, resistances, saves, legendary or lair actions,
+  reinforcements and likely number of rounds; and that no single save,
+  spell or item ends it in one turn unless that is a fair player
+  solution. Mark any number not checked as Not verified.
 - Build the main fight once, inside the profile's `Main fight band`, for
   the profile's party size at the session's build level. Write the total
   XP against each budget the band names. With a band of `judgment`, give
   the XP against the Moderate and High budgets and leave the call to the
-  GM. Never rescale to the roster.
+  GM. Rescale only as the profile's `Rescaling` allows: with `levers`,
+  list the fight's levers in the prep.
 - When `Risk note` is `yes`, add one line on how the fight plays at the
   lowest and highest level that may join, or at the levels the profile
   names after `yes,`.
@@ -163,7 +196,8 @@ scenes, but check the whole session against the profile's
 `Session length`. Count the main fight, other fights, social and
 investigation places, travel legs and the debrief. If the plan holds more
 than the length fits, say what to cut first: a place, a clue handed over,
-a shorter route, or starting the confrontation closer.
+a shorter route, or starting the confrontation closer. When reviewing
+finished prep, also run the pacing route test in `review.md`.
 
 ## Before delivering
 
@@ -178,6 +212,9 @@ fight sits in the
 band, and each `Required elements` item from the profile is present. Fix
 any gap before delivering.
 
+When the GM asks for a review of finished prep, run the checks in
+`review.md` and end with its final grill and verdict.
+
 ## After the session
 
 - Run the world only after a completed table session.
@@ -185,5 +222,11 @@ any gap before delivering.
   then logged rumors (retire any gone stale, with a visible sign), then
   whether a world event is due.
 - "Nothing changed" is a valid result. Say so plainly.
+- Write each lasting change as one line:
+  `Change: <what> | Old: <value> | New: <value> | Trigger: <what happened in play> | Session: <session> | Approved: yes/no`.
+  Before applying one, check the record for a change with the same
+  session and target, and skip it if one is there. Apply only changes
+  the GM approved, at the cadence the profile allows. Unplayed prep,
+  unchosen jobs, simulations and real time make no change.
 - Prepared places and people that went unused go back to their place's
   notes for a later session.

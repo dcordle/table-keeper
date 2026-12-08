@@ -5,6 +5,41 @@ skills. Where a rule here and a skill's own instructions disagree, the
 rule here wins. Where a campaign's own documents set a rule, the
 campaign's rule wins over both.
 
+## Authority
+
+When sources disagree, follow the order the campaign's own instructions
+set. With none, use this order, highest first:
+
+1. What the GM says now, including approved exceptions. A request to
+   explore a change is not approval to retcon.
+2. Events in actual play, which outrank unused plans.
+3. The campaign's record: canon, house rules and the profile.
+4. Published material.
+5. Drafts, and these skills' own defaults.
+
+When a new instruction conflicts with canon, name the conflict and ask
+whether it is a one-time exception or a permanent change. Once the GM
+changes a default, stop enforcing the old one.
+
+## Modes
+
+Name the mode before starting, so the depth of prep and review fits.
+Use the campaign's own names for its units where it has them.
+
+| Mode | Output |
+| --- | --- |
+| encounter | one situation: goal, actors, approaches, outcomes |
+| quick-session | a one-page run sheet (`run-sheet.md`) |
+| session | the next session of an ongoing arc |
+| job or one-shot | a complete standalone case |
+| board | spoiler-free choices for players to vote on |
+| district | one node or area of the map |
+| arc | several linked jobs or sessions |
+| world or campaign | setting foundations |
+| audit | a read-only review (campaign-qa) |
+| live | help at the table (session-play) |
+| debrief | actual outcomes (session-wrapup) |
+
 ## Profile and prep core
 
 - Find the campaign's profile first: a Project doc named
@@ -22,6 +57,15 @@ campaign's rule wins over both.
   `rules-source.md` beside this file and follow it.
 - When wrapping up a session from a transcript, read `transcripts.md`
   beside this file and follow it.
+- When reviewing finished prep or auditing the record, read `review.md`
+  beside this file and add its checks to the original ones.
+- At the table, when the players go somewhere the prep did not, read
+  `table-play.md` beside this file and follow it.
+- When the GM asks for a run sheet or a quick session, read
+  `run-sheet.md` beside this file.
+- When the campaign's profile and record are silent on prep order,
+  starts and endings, districts, board cards, fronts, plot layers, or a
+  new campaign's record, read `fallbacks.md` beside this file.
 - The profile's `Creative lead` says who settles a session's premise,
   scenes and truths. `gm`, the default, keeps the original session-prep
   rule: draft only what the GM has settled and park the rest as open
@@ -32,8 +76,13 @@ campaign's rule wins over both.
 ## Encounters
 
 - Build every encounter budget for the profile's party size. Never multiply the budget by
-  the characters who signed up, and never rescale a built fight to the
-  roster. The danger is fixed and players choose their risk.
+  the characters who signed up.
+- The profile's `Rescaling` decides what happens after the build. With
+  `never`, the default, a built fight is never rescaled to the roster:
+  the danger is fixed and players choose their risk. With `levers`, the
+  prep names the levers (more or fewer foes, hit points within their
+  range, reinforcements, terrain, a foe that flees early) and the GM may
+  pull them before or during play.
 
 ## The world
 
@@ -48,6 +97,8 @@ campaign's rule wins over both.
   freely, what it takes to get the rest, and what they hide or lie
   about. The GM voices them at the table, so write no conversation
   scripts or dialogue trees.
+- With no NPC format in the campaign, or when the GM asks for it, use
+  the card in `npc-cards.md` beside this file.
 - Give the voice as a speech pattern in a few words. Write at most one
   short sample line per NPC, and no quoted exchanges or lists of lines.
   A read-aloud briefing an NPC gives, and the text of a letter, note or
