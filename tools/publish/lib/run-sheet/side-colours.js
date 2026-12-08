@@ -1,6 +1,6 @@
 'use strict';
 // The run sheet's side colours: a vault setting (vault.run_sheet.side_colours and .own_colours.*), read into the
-// model and written by the server's settings route.
+// model, and changed with `gma settings`. The rows' damage box (vault.run_sheet.row_damage_box) is read here too.
 const { getPath } = require('../settings/types');
 const { REGISTRY } = require('../settings/registry');
 
@@ -30,4 +30,14 @@ function readSideColours(values) {
   return { sideColours: { preset, own }, warnings };
 }
 
-module.exports = { SIDES, HEX, PRESETS, SITE_TOOL_FROM, DEFAULT_OWN, readSideColours };
+// The fight rows' type-in damage box (#916), a vault setting beside the colours: on only when the vault says true.
+const readRowDamageBox = (values) => (getPath(values, ['vault', 'run_sheet']) || {}).row_damage_box === true;
+
+// The grace time (vault.run_sheet.counts_after_seconds, spec 5.8): a whole number of seconds from 0 to 60, else its default.
+const COUNTS_AFTER = REGISTRY.find((e) => e.name === 'vault.run_sheet.counts_after_seconds');
+const readCountsAfter = (values) => {
+  const v = (getPath(values, ['vault', 'run_sheet']) || {}).counts_after_seconds;
+  return Number.isInteger(v) && v >= COUNTS_AFTER.min && v <= COUNTS_AFTER.max ? v : COUNTS_AFTER.default;
+};
+
+module.exports = { SIDES, HEX, PRESETS, SITE_TOOL_FROM, DEFAULT_OWN, readSideColours, readRowDamageBox, readCountsAfter };

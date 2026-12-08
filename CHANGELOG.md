@@ -9,6 +9,306 @@ Releases before 1.11.0 are in [docs/history/changelog-archive.md](docs/history/c
 
 ---
 
+## [1.13.0] - 2026-12-03
+
+### Added
+
+- One run sheet, built around scenes, at the address `gma table` prints. You pick a scene and look it over before the players see it, then press ▶ to show it and ■ to take it down. The page works the same with a Plan or from the record.
+- A scene is a package of place, people, things and pictures. Type any name to make a new scene on the spot; a scene made at the table can be deleted; if a PC or a fight is there, it is up, or the party has been there tonight, the run sheet says so and offers Delete anyway.
+- Find searches the whole vault (arrow keys and Enter work), and a note shows its Connections. Preview shows what the players will see. Read goes through a prepared scene beat by beat and ends with what to run if you run long.
+- A scene's details run top to bottom: who's here, Points to land (each PC's Touchpoint folded in, tickable), the threads it touches, the prep text, treasure and GM notes. Tonight lists the points still to land, beat by beat.
+- Threads on the run sheet: in each scene's details and in the left column (leading it when you play from the record). Close, Park and Wake are one click each, with Undo; wrap-up writes them to the thread lists.
+- End of night, an optional button: where each PC ended up, then the system's end-of-session step (a GURPS points or D&D/PF2e XP award, which wrap-up adds to the sheet's XP row or, on GURPS, its Points Summary's Unspent row; a CoC Luck or FitD XP reminder you can put on the players' screen). Nothing asks for HP, Sanity or conditions.
+- The crew box shows where each PC stands; from the record, one click puts a PC back where they were left.
+- Fights start from a scene and take exactly the people on it, and run right in the page: the order and the acting panel in the middle, the fight's notes on the right. Pause brings the scene back; End fight takes two clicks.
+- A hub's places can carry their own Points to land, and prep writes them there instead of burying them in If/Then rows.
+- If a PC in a fight stands on a panel the players can't see, the GM's view says so, with one button to move them all to the fight's panel.
+- A person in a scene has a quiet + to bring more than one of them into a fight (- xN + once there are two); none on PCs.
+- Players can watch the players' screen on their own phones and tablets over your home network. It is off until you turn it on, and the GM page stays on your computer (#994).
+- Scene notes can carry handouts, a backdrop, a made-at time, places, a hidden list and a `name` when it is not the file name. Old scene notes work as they are.
+- Someone you reveal at the table stays revealed when the scene comes back; at one place of a hub, only at that place.
+- Filing a scene never rewrites a note it cannot keep whole: a hand-written shape it would lose is refused, nothing written, and you are told which field to tidy.
+- A new setting, `vault.run_sheet.counts_after_seconds` (default 5): something flashed on the players' screen for less than that never counts as shown, so it is never offered for publishing.
+- The run sheet tells you when it cannot write the Table Log, and `gma table` prints the reader's warnings before play.
+- The run sheet's look: dark by default with a light toggle, the Wings on the left (scenes, threads, the crew), the Stage panel over the scene's details in the middle, and the Reference Panel on the right for any note you open. Stage | Read switches between running and reading.
+- The Stage panel is the players' screen itself, with your controls on each panel: take one down, or show a picture over everything, from what they actually see.
+- With nothing up, the players' screen shows the campaign's picture behind its name.
+- In a fight, the Stage panel shrinks to a small Preview so the order and the acting panel have the middle; +1 copies a foe's figures (stats and attacks, at full health, with no damage or statuses), and a foe or ally added by mistake can be removed.
+- Map mode: a vault that names a map (`vault.run_sheet.map`, the GM's copy and the players' copy) gets a full-screen Map on the switch. Show the players puts their copy over everything on their screen, following your camera, system and pick; a GM-only place never reaches them.
+- Show over everything: every picture on the run sheet (a scene's details, the note on the right, Read, the pictures behind a scene, Find) has a small ⤢ that puts it over everything on the players' screen until you take it down from the live strip; the "⤢ Show to table" button on the note open on the right does the same. A picture the players may not see (a Keeper picture, a withheld person, a disguise's true face) gets a greyed ⤢ that says why. Shown past the grace time, it counts as a handout handed over, a person seen or a place shown.
+
+### Changed
+
+- The old run sheet page is gone, and with it the Save button: wrap-up files the scenes you made at the table, and the one-section setting is removed by the update.
+- Off means off: a running fight never puts up or keeps up a panel you took down. Take it down works mid-fight; the fight keeps running for you.
+- The Table Log says only what was recorded: "Last placed at the table" and "Last scene up" replace "Where everyone ended" and "Stopped in". Old logs still read, and wrap-up treats both as a hint; End of night's words are your own, and wrap-up writes them without asking.
+- A PC's HP, Sanity and conditions are the players' own: wrap-up writes none of them to the sheet, lists where the Table Log's figures differ from it, and never asks about them or XP. It writes your thread clicks (reconcile never proposes undoing one), offers a typed scene as a place and a scene together, and proposes a title for a session played from the record.
+- The update now starts from 1.12.0. A vault stamped older than that is told to update with 1.12.205 first.
+
+### Fixed
+
+- A search's results on the run sheet (Find, a scene's + Add box, Find another picture…) now close on a click outside, on Escape and when you pick one.
+- Someone you hid while a scene showed only its place no longer comes back when the scene goes up again.
+- Fight on a panel you had switched off no longer switches it back on.
+- A Keeper picture, or a picture that only lives in a Keeper note, is refused on the players' screen.
+- Someone not yet named to the players shows once on their screen during a fight, not twice.
+- A fight started from a stale second window never puts up a panel you took down in the other.
+- A scene made at the table shows its place's picture in the preview, as the players get it.
+- The run sheet gives the scene's details the room a single panel doesn't need, so Points to land stay in view.
+- "Jot: X dropped." is offered only for someone actually down, not merely hurt. GURPS at 0 HP reads "Reeling" (HT each turn), not down.
+- A place's open points stay in the Table Log when it was played without placing a PC, and "St. Mary's Chapel" no longer gets mixed up with "St. John's".
+- A rank is never shown as a first name on the GM's chips; a place goes by its own name, not an alias.
+- A PC or NPC whose note has no name line shows under its file name, made readable, instead of "someone"; a disguised or withheld person still stays hidden, file name included.
+- A scene carried over from an earlier session keeps its name in the Table Log and the fight bar, instead of "A scene".
+- "Put them where they were left" takes the most specific place in a PC's Location, and never the place they left from.
+- Threads show without raw `**` or file names, and a thread card's title is its own lead, not a cut-off phrase.
+- Tonight's people lists the people tonight is about (the scenes up now, the Plan, or the record's clock, handoff and threads), not the first dozen in the vault.
+- A face brought in ×3 shows as one "×3" tile to the players, counted only over the fighters they know by that face.
+- A scene only typed or flashed, or a fight set up and never started, is not recorded as played; a handout shown stays recorded even if its Plan row goes.
+- A restart mid-night finds the night's state after a session from the record was filed into another chapter (#1012).
+- Escape closes End of night; a run sheet with no scenes says how to make one.
+- Threads on a night from the record: one short card per line of last session's wrap-up, never one person's lines merged into a wall of text; a line that says there is nothing ("None new stated…") is no card; the section is in two named parts, and the vault's open threads are read even when the sheet was started without `gma table`.
+
+## [1.12.205] - 2026-12-03
+
+### Fixed
+
+- `npc-stats` counts a score table with the stats across its header row, and a filled FitD profile, as a stat block under any heading, `### Stats` included; derived stats alone (HP, AC, SAN) are not a sheet (#973)
+
+## [1.12.204] - 2026-12-03
+
+### Fixed
+
+- plan-check warns (`table-gap`) about a table whose header row sits straight under a text line, which Obsidian shows as plain text with pipes, such as `**If the players...**` followed by `| Do | Then |`. The Session Plan template and session-prep's example now leave the blank line, and vault-write no longer glues a table's first row under a list item (#998).
+
+## [1.12.203] - 2026-12-02
+
+### Added
+
+- Run sheet: the party is the PCs plus every living NPC marked `companion: true`. Each companion has its own button in a scene's Here strip (and in Where they are with no Plan): press it to bring them along, press it again to leave them out. A placed companion is listed "With the party" in Who's here, goes up on the players' screen with the PCs (the panel's PCs switch covers them too), and moves when Everyone or Move them does.
+
+## [1.12.202] - 2026-12-02
+
+### Added
+
+- Run sheet: each panel in the Players' screen preview has PCs, NPCs and All switches, so you can show the players a map without the faces on it, or take the whole panel down and put it back as it was.
+- Run sheet: clicking a PC who is already on a scene's Here strip takes them off it to Not placed yet, for a PC placed by accident.
+
+## [1.12.201] - 2026-12-02
+
+### Changed
+
+- Session prep lists every NPC in a scene who is not in the party, silent ones included, and leaves the party (the PCs and companions) for you to place at the table (#956).
+
+## [1.12.200] - 2026-12-02
+
+### Fixed
+
+- Run sheet: a person's `# heading` after a closed gm-only block (or after a gm-only marker inside a code block) now names them on the players' screen, instead of "someone"; vault-check no longer flags such notes as nameless.
+
+## [1.12.198] - 2026-12-02
+
+### Fixed
+
+- Run sheet (GURPS): a figure you type that equals the worked-out one (Dodge 8 from Speed 5) counts as yours even when the panel redraws while you type, so its "from Speed" tag goes and a later Speed change leaves it alone (#940).
+
+## [1.12.197] - 2026-12-02
+
+### Fixed
+
+- Run sheet: a link written as a note's file name (`[[Roy_Register_of_the_Thirty]]`) shows the note's own name ("Roy's Register of the Thirty"); an alias or `|label` keeps your words (#971).
+
+## [1.12.196] - 2026-12-02
+
+### Fixed
+
+- Run sheet: a `# heading` inside a spoiler block or a comment never becomes the name the players' screen shows; vault-check reads it the same way (#969).
+
+## [1.12.195] - 2026-12-02
+
+### Fixed
+
+- `vault-check npc-stats` counts a stat table that spells each stat out (`| STR (Strength) | 70 |`), whatever its heading, so a long-running NPC's own sheet no longer reads as MISSING (#943).
+
+## [1.12.193] - 2026-12-02
+
+### Added
+
+- Update step `entity-name`: an NPC, creature, place, item or other entity note with no name gets the name the run sheet already shows you for it. A place takes its first alias, else its folder (for an index note), else its file name. Anything else takes its file name. A note whose name may be a secret is left for you to name: one with a disguise (`unmasked_name`, `unseen_as`, `gm_aliases`), or whose hidden GM text holds a `# heading` or, for a person or a name taken from an alias, the name itself.
+- vault-check: an entity note with no name is an error, and `frontmatter --fix` fills it the same way. note-new fills the name of a new nameless entity note.
+
+## [1.12.192] - 2026-12-02
+
+### Fixed
+
+- Run sheet: a handout the Plan's Handouts table names gets Show by its picture whether or not the player site publishes it yet, and Show ticks that row handed over. A note any row marks as the Keeper's, a row only in a gm-only part, a withheld note, a GM's copy and a hidden folder's note stay off.
+- Run sheet: a turn-order row's panel opens from the keyboard: Alt+Enter on the row's tick box (announced to screen readers). A lair row's name takes a Tab stop of its own; the Tab walk through a row's boxes is unchanged.
+- Run sheet: the top bar no longer scrolls the page sideways between 1001 and 1080 px; the jot box gives way before the title, and its "Noted under" confirmation hides the placeholder behind it.
+
+## [1.12.191] - 2026-12-02
+
+### Fixed
+
+- Run sheet: a Spotlight column headed `**Role**` reads as the PC's role again.
+- Run sheet: a code fence closes only on a closer indented at most three more than its opener, so a deeper run inside the block no longer ends it, and a list item's indented block still closes on its own closer.
+- Run sheet: in the one-column layout a split saved on a wider screen no longer sets the fight panel's height.
+
+## [1.12.190] - 2026-12-02
+
+### Fixed
+
+- Run sheet: the list under the players' preview no longer calls every panel "off the players' screen"; a panel that is up has its ✕ again, and only a panel taken off has Show.
+- Run sheet: a PC moving into a hub's spot no longer brings back the hub's own hidden panel; only the panel a PC actually moves into comes back up.
+- Run sheet: the GM page and the players' screen agree on which panels a running fight shows, so ✕ never empties a panel the players still see.
+- Run sheet: Show of a place on a panel an older night left closed starts it empty.
+- Run sheet: a longer code fence in a Plan or scene note closes only on its own length everywhere the sheet reads it.
+- Run sheet: a Spotlight column headed "Roleplay cue" (or any head that isn't exactly Role) shows as words, not as the PC's role.
+- Players' screen: after a resize, a long turn order still keeps the current turn in sight.
+- Run sheet: the order / panel divider stops dragging when the button is let go outside the window, keeps the order at least 120 px whatever height was saved, and is off in the one-column layout.
+
+## [1.12.189] - 2026-12-02
+
+### Changed
+
+- Run sheet: a divider between the fight's turn order and the panel under it; drag it (or use the arrow keys on it) to give either more height. The split is kept in this browser; a double-click goes back to the default.
+
+## [1.12.188] - 2026-12-02
+
+### Fixed
+
+- Players' screen: a crowded panel's faces and names shrink until everyone fits inside it, at any count and any number of panels, the GM's preview too. Six PCs and twelve people no longer run off the bottom; nine panels no longer cut off their captions.
+- Run sheet: a PC's short name skips a title (Viscount Adrien de Montferrand is Adrien, Havildar Pratap Singh is Pratap) on the players' screen and the GM page.
+- Run sheet: one ✕ per panel under the preview, and it takes the panel off the players' screen with everyone and everything on it, PCs standing there or not (a beat's Hide does the same); only the GM page's list keeps it, with Show to put the PCs' bare panel back. The second ✕ beside a picture is gone.
+- Players' screen: a long turn order shrinks its rows and type until every row fits its panel (it was clipping its last rows); only a very long one still scrolls to keep the current turn in sight.
+
+## [1.12.187] - 2026-12-02
+
+### Removed
+
+- Run sheet: Off-screen. Show and Hide already decide who is on the players' screen; a PC at no beat is just not placed. The rail's Off-screen line, the "off" and "back" buttons and the Table Log's "off-screen" are gone; a saved state's off-screen PC reads as not placed.
+
+## [1.12.186] - 2026-12-02
+
+### Changed
+
+- Run sheet: The PCs stacks each PC as a header row, and each of the Plan's words for them (its Spotlight and Touchpoint columns, Arc, Thread) as a thin label over a full-width paragraph. A Spotlight column that isn't a role (Hook, What pulls) is shown as words, not as the PC's role.
+
+## [1.12.185] - 2026-12-02
+
+### Fixed
+
+- Run sheet: a picture right under a scene's Situation paragraph stays out of the Situation; a longer code fence in a scene note closes only on its own length; a map Shown on a closed panel the PCs have left goes up alone, without its old people.
+
+## [1.12.184] - 2026-12-02
+
+### Fixed
+
+- Run sheet: a scene note written in `##` sections works. Its NPCs, Points to land, If the players, Treasure, Complications, Situation and Starts it headings read as those blocks, and its other sections (a duel, a side plan) show open on the beat instead of in a closed fold
+- Run sheet: a map in Handouts has its Show with nothing on the players' screen yet
+
+## [1.12.183] - 2026-12-01
+
+### Fixed
+
+- Run sheet: Show puts a scene on the players' screen even before anyone is placed. Until now, with nobody placed, every Show button was missing and the screen stayed empty
+- Run sheet: each beat has one Show button, which turns to Hide once the scene is up. It replaces "Place on panel ✓", which looked like the scene was on screen when it wasn't. Show puts the scene up; its people then go up one by one
+- Run sheet: pictures embedded in a scene, and Handouts rows that name a picture, get a Show button. Pictures in GM notes, or labelled Keeper or GM, never do
+- Run sheet: the PCs run across the top, one column each, and names show instead of file names ("Adrien de Montferrand", "The Sunday Drive")
+- Run sheet: one section at a time is the default
+
+## [1.12.182] — 2026-12-01
+
+### Fixed
+
+- The run sheet: a window that connects or reconnects draws the vault's run sheet settings as they are then (one section at a time, the row damage box, the sides' colours), even when one changed before its first word from the server arrived.
+
+## [1.12.181] — 2026-12-01
+
+### Changed
+
+- The run sheet (D&D): a boss's row fits beside the open left rail at 1280 px. A recharge (a breath weapon) and Resisted are set in the creature's panel, not on its row; legendary resistance and actions stay on the row. With the type-in damage box on, a resisted row's box has a tinted border and says so on hover.
+
+## [1.12.180] — 2026-12-01
+
+### Added
+
+- Wrap-up records who played: the session index gains a `pcs:` list of the PCs at the table, so the run sheet and later prep read it directly instead of inferring it. New session indexes start with `pcs: []`. Sessions wrapped up earlier are left as they are, and readers fall back as before; an empty list never hides an older attendance field.
+
+## [1.12.179] — 2026-12-01
+
+### Fixed
+
+- The players' inbox: a request nobody answered within a week now expires, so one from a past session can no longer turn up partway through a later one, and the inbox watcher no longer prints a negative-timeout warning.
+
+## [1.12.178] — 2026-12-01
+
+### Added
+
+- The run sheet (GURPS): a foe's or ally's panel has an Attacks line with a melee and a ranged attack, each a weapon, a to-hit and its damage. Type them, or find a weapon by name in the GURPS weapon list: it fills the weapon, its damage and, when the foe's note gives that skill, the to-hit. The To-hit dialog opens on the attack, and when the foe hits someone their panel offers its weapons' damage to fill in. Nothing is required.
+
+### Changed
+
+- The GURPS weapon reference lists each ranged weapon's skill.
+
+## [1.12.177] — 2026-12-01
+
+### Fixed
+
+- `mobrpg pull` brings down a world's direct links, not only its events: which place lies inside which (filling `parent_location`), what an organisation, person, creature or item sits in or belongs to, cultures, parents and spouses. An event with three or more ends links its subject to each, a Generic event takes its verb from its name, and the pull prints each kind of relation read beside how many it kept.
+
+## [1.12.176] — 2026-12-01
+
+### Added
+
+- The run sheet: "One section at a time", a tick box at the foot of the left rail, shows only the section you pick in the rail instead of the whole sheet as one long scroll. It is saved with the vault, every open window follows it, the section you were on comes back after a reload, and a narrow window keeps the long scroll.
+
+## [1.12.175] — 2026-12-01
+
+### Changed
+
+- The run sheet: a fight row's statuses show as small icons coloured by kind (injury, mind, body, strain, support, prompt), on your sheet and on the players' screen, so they take far less room on a crowded row (any that still don't fit move to the row's second line, as before). Hover an icon for its name; a level or a limb shows beside it (Exhaustion 3, Shock −2, crippled arm). A status you type yourself keeps its words, and the fight panel lists each status by name beside its icon.
+
+## [1.12.173] — 2026-11-30
+
+### Changed
+
+- The run sheet: damage and healing go in the fight panel, for the row it shows, with the system's own choices (GURPS type, location and side; CoC damage bonus; ½ and resistance; FP, Energy Reserve, MP or SAN instead of HP) and a preview of the result before Apply. A vault setting brings back the type-in box on each row.
+
+## [1.12.172] — 2026-11-30
+
+### Added
+
+- The run sheet: Pin in the drawer keeps a note you found on a folded Pinned list in the left rail, through a reload; ✕ unpins it.
+
+## [1.12.171] — 2026-11-30
+
+### Added
+
+- The run sheet: a note opened in the drawer shows its connections, the same people, places and links the player site's entity pages show.
+
+## [1.12.170] — 2026-11-30
+
+### Added
+
+- The run sheet: a foe has three states for the players: named, unnamed (its unseen word, as before), or undetected, off the players' screen altogether until the GM detects it. A pick on the row sets each at once; an undetected foe takes no number, Next passes it, and on its turn the order shows no empty turn. Foes known only by their unseen word now show on the players' scene card too ("Someone ×3").
+
+## [1.12.169] — 2026-11-30
+
+### Added
+
+- The run sheet without a Plan has Threads (the vault's open threads, as session-prep reads them: shared, each PC's, dormant and wrap-up threads on no list, with ↻) and Hand over (the handouts, props and maps the player site publishes, each with Show behind the focused panel).
+- `gma session-context --threads --json` prints the threads as data.
+
+### Fixed
+
+- The run sheet never offers to Show a map kept in a folder the player site hides.
+
+## [1.12.168] — 2026-11-30
+
+### Added
+
+- The run sheet without a Plan: the rows act. Each Possible scenes card has Show (its place up on the players' screen with its people) and Fight here; each person in People has Show with a place list that starts at where they were last known, and a person Shown at another place moves there. Places has a box for a new place typed now and a folded list of every other place, each with Show and Fight here.
+
 ## [1.12.167] — 2026-11-30
 
 ### Fixed

@@ -329,7 +329,7 @@ publishes, else from the chapter note's `## Recap`.
 <!-- generated:fields-session (scripts/gen_field_lists.py) -->
 Template fields: `session_number`, `chapter`, `play_date`,
 `in_game_date`, `status` (planned/played/prepped/reviewed/wrap-up),
-`documents`, `world_evolved`.
+`pcs`, `documents`, `world_evolved`.
 <!-- /generated:fields-session -->
 
 Badges rendered: `session_number`, `play_date`, `status`
@@ -358,6 +358,8 @@ no published Wrap-Up the index body publishes as written.
 `type: scene`
 
 Prep by type: never published to the player site. No badges.
+
+The package fields (`name`, `hidden`, `handouts`, `backdrop`, `made_at`, `places`) are read by the run sheet only; the site never sees a scene.
 
 ---
 

@@ -15,12 +15,21 @@
   const PIC = /^\/players\/pic\/[0-9a-f]{20}$/;
   const picOf = (p) => (typeof p === 'string' && PIC.test(p) ? p : null);
   const LAYOUTS = ['none', 'n1', 'n2', 'n4', 'n6', 'n8', 'n9'];
+  // the statuses' icons (#922): the page's global, or the module under node
+  // eslint-disable-next-line no-undef
+  const SI = typeof RunSheetStatusIcons !== 'undefined' ? RunSheetStatusIcons : (typeof require === 'function' ? require('./status-icons.js') : null);
+  // A status on the turn order: its icon when it has one (the name in the title and for a screen reader), else words
+  function statusChip(st) {
+    const ic = SI && SI.inner(st);
+    if (!ic) return `<span class="chip st">${esc(st)}</span>`;
+    return `<span class="chip st ic k-${ic.kind}" title="${esc(st)}"${ic.figure ? ` data-v="${esc(ic.figure)}"` : ''}>${ic.html}</span>`;
+  }
 
   // A face and a name, as a tile. No picture: a plain silhouette.
   function face(who, cls) {
     const pic = picOf(who && who.pic);
     // a person with no picture: their initials (a foe's group, "Security Guard ×5": SG, #897 b), a PC the silhouette
-    const mono = cls === 'person' && !pic ? monoOf(String((who && who.name) || '').replace(/\s*\u00d7\d+$/, '')).mono : '';
+    const mono = String(cls).split(' ').includes('person') && !pic ? monoOf(String((who && who.name) || '').replace(/\s*\u00d7\d+$/, '')).mono : '';
     const blank = mono ? `<span class="face mono" aria-hidden="true">${esc(mono)}</span>` : '<span class="face ph" aria-hidden="true"></span>';
     return `<div class="tile ${cls}">${pic ? `<img class="face" src="${pic}" alt="">` : blank}<span class="nm">${esc(who && who.name)}</span></div>`;
   }
@@ -69,7 +78,7 @@
     else if (r.next) sub.push('<span class="nxt">Next</span>');
     for (const t of Array.isArray(r.tags) ? r.tags : []) sub.push(`<span class="enc">${esc(t)}</span>`);
     for (const f of flags) sub.push(`<span class="chip t-${tint(f)}">⚠ ${esc(f && f.text)}</span>`);
-    for (const st of Array.isArray(r.statuses) ? r.statuses : []) sub.push(`<span class="chip st">${esc(st)}</span>`);
+    for (const st of Array.isArray(r.statuses) ? r.statuses : []) sub.push(statusChip(st));
     const who = `<span class="who"><b>${esc(r.name)}${r.current ? '<span class="sr"> (their turn)</span>' : ''}</b>${sub.length ? `<span class="sub">${sub.join('')}</span>` : ''}</span>`;
     let rest;
     // each cell by its column's label (PRENTICE review 1): a row without one leaves it empty
@@ -95,7 +104,8 @@
     const bg = picOf(p.backdrop);
     const cap = p.caption ? `<div class="cap">${esc(p.caption)}</div>` : '';
     const scene = `<div class="scene">${bg ? `<img class="bg" src="${bg}" alt="">` : ''}`
-      + `<div class="pcs">${(p.pcs || []).map((x) => face(x, 'pc')).join('')}</div><div class="gap"></div>`
+      // the party's companions (#982) stand with the PCs, each drawn as a person is (no picture: their initials)
+      + `<div class="pcs">${(p.pcs || []).map((x) => face(x, 'pc')).join('')}${(Array.isArray(p.party) ? p.party : []).map((x) => face(x, 'person comp')).join('')}</div><div class="gap"></div>`
       + `<div class="ppl">${(p.people || []).map((x) => face(x, 'person')).join('')}</div>${cap}</div>`;
     return `<article class="panel">${scene}</article>`;
   }
@@ -103,16 +113,82 @@
   // the layout by how many panels share the screen, the turn order one of them (#897 b: an equal share)
   const layoutFor = (n) => (n === 0 ? 'none' : n === 1 ? 'n1' : n === 2 ? 'n2' : n <= 4 ? 'n4' : n <= 6 ? 'n6' : n <= 8 ? 'n8' : 'n9');
 
+  // End of night's reminder (spec 5.7): a card over the panels, its lines as the GM's run sheet gives them ("- " a bullet)
+  function reminder(r) {
+    if (!r || typeof r.text !== 'string' || !r.text.trim()) return '';
+    const lines = r.text.split('\n').map((l) => l.trim()).filter(Boolean);
+    const head = lines[0] && !lines[0].startsWith('- ') ? lines.shift() : '';
+    const items = lines.map((l) => `<li>${esc(l.replace(/^- /, ''))}</li>`).join('');
+    return `<div class="remind" role="note">${head ? `<p class="rh">${esc(head)}</p>` : ''}${items ? `<ul>${items}</ul>` : ''}</div>`;
+  }
+
+  // Show over everything (the overlay, as the Stage prototype draws it): one picture over every panel at its own shape, its
+  // caption at the foot; the panels (and a fight's order) stay drawn beneath it
+  function overlay(o) {
+    const pic = picOf(o && o.pic);
+    if (!pic) return '';
+    return `<div class="ovl"><img src="${pic}" alt=""><span class="ovc">${esc(o.caption || '')}</span></div>`;
+  }
   function renderPlayers(view) {
     const v = view && typeof view === 'object' ? view : {};
+    const card = reminder(v.reminder);
+    return `${screenOf(v)}${card}${overlay(v.overlay)}`;
+  }
+  function screenOf(v) {
     const layout = LAYOUTS.includes(v.layout) ? v.layout : 'none';
     const panels = Array.isArray(v.panels) ? v.panels : [];
-    if (!panels.length) return `<div class="mon none"><div class="empty">${esc(v.campaign)}</div></div>`;
+    if (!panels.length) {
+      // nothing up: the campaign's picture full-bleed with its name over it, else its name alone
+      const cover = picOf(v.cover);
+      if (cover) return `<div class="mon none cover"><img class="cov" src="${cover}" alt=""><div class="empty">${esc(v.campaign)}</div></div>`;
+      return `<div class="mon none"><div class="empty">${esc(v.campaign)}</div></div>`;
+    }
     // one turn order for the fight, however many panels carry it: a panel of its own after the places
     const fight = panels.find((p) => p && p.order);
     if (!fight) return `<div class="mon ${layout}">${panels.map(panel).join('')}</div>`;
     return `<div class="mon ${layoutFor(panels.length + 1)} fight">${panels.map(panel).join('')}${order(fight.order)}</div>`;
   }
 
-  return { renderPlayers, esc };
+  // A crowded panel's faces and names shrink until everyone fits inside it (Ant, Session 17: 6 PCs and 12 people ran
+  // off the bottom). The layout's sizes are the most a face gets; each panel is fitted on its own, by halving between
+  // the smallest face (16px) and that. Run after every draw and resize; a place with no DOM (the tests' node) skips it.
+  function fitPanels(root) {
+    if (!root || typeof root.querySelectorAll !== 'function' || typeof getComputedStyle !== 'function') return;
+    for (const sc of root.querySelectorAll('.panel:not(.ordp) > .scene')) {
+      const box = sc.parentElement;
+      sc.style.removeProperty('--face');
+      sc.style.removeProperty('--name');
+      const fits = () => sc.scrollHeight <= box.clientHeight + 1 && sc.scrollHeight <= sc.clientHeight + 1;
+      if (!box.clientHeight || fits()) continue;
+      const cs = getComputedStyle(sc);
+      const face = parseFloat(cs.getPropertyValue('--face')) || 88;
+      const name = parseFloat(cs.getPropertyValue('--name')) || 20;
+      const set = (f) => { sc.style.setProperty('--face', `${f}px`); sc.style.setProperty('--name', `${Math.max(11, (name * f) / face)}px`); };
+      let lo = 16;
+      let hi = face;
+      for (let i = 0; i < 10; i++) { const mid = (lo + hi) / 2; set(mid); if (fits()) lo = mid; else hi = mid; }
+      set(Math.floor(lo));
+    }
+    // the turn order too (Ant, Session 17: 6 PCs and 10 foes ran off the bottom): its rows and type shrink until the
+    // whole list fits its panel, down to 6px; past that the current turn is kept in sight by scrolling, as before
+    for (const ord of root.querySelectorAll('.panel.ordp > .ord')) {
+      const grid = ord.querySelector('.grid');
+      ord.style.removeProperty('--ord');
+      if (!grid) continue;
+      const fits = () => {
+        const rows = grid.querySelectorAll('.row');
+        const last = rows[rows.length - 1];
+        return grid.scrollHeight <= grid.clientHeight + 1 && (!last || last.getBoundingClientRect().bottom <= grid.getBoundingClientRect().bottom + 1);
+      };
+      if (!ord.clientHeight || fits()) continue;
+      const size = parseFloat(getComputedStyle(ord).fontSize) || 20;
+      const set = (f) => ord.style.setProperty('--ord', `${f}px`);
+      let lo = 6;
+      let hi = size;
+      for (let i = 0; i < 10; i++) { const mid = (lo + hi) / 2; set(mid); if (fits()) lo = mid; else hi = mid; }
+      set(Math.floor(lo * 10) / 10);
+    }
+  }
+
+  return { renderPlayers, fitPanels, esc };
 }));
