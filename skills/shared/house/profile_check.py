@@ -103,6 +103,7 @@ SPEC = {
         "Record": (True, {"project docs", "vault"}),
         "Where": (True, None),
         "Key docs": (False, None),
+        "Repository": (False, None),
     },
     "Voice": {
         "Player-facing voice": (True, None),

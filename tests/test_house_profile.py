@@ -95,3 +95,10 @@ def test_rumors_may_be_optional():
     assert pc._rumors("optional") is None
     assert pc._rumors("0") is None and pc._rumors("5") is None
     assert pc._rumors("none required") is not None
+
+
+def test_record_may_name_a_repository():
+    text = TEMPLATE.replace("- **Where:** the vault folder",
+                            "- **Where:** the vault folder\n"
+                            "- **Repository:** owner/name")
+    assert pc.check_text(text) == []
