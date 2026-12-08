@@ -420,8 +420,10 @@ describe('run sheet reader', () => {
     // the title line is the lead text: kept, not dropped
     assert.deepStrictEqual(m.prep, [{ title: '', md: '# Lonely' }]);
     assert.deepStrictEqual(m.links, {});
-    // only the Plan's own note: the index's warning about a broken note this sheet never touches is left out
-    assert.deepStrictEqual(Object.keys(m.notes), ['Lonely - Plan.md']);
+    // only the Plan's own note and the party's companion (#982: every sheet has the party's companions to place): the
+    // index's warning about a broken note this sheet never touches is left out
+    assert.deepStrictEqual(Object.keys(m.notes), ['Lonely - Plan.md', 'Characters/NPCs/Lucan Grey.md']);
+    assert.deepStrictEqual(m.companions.map((c) => c.note), ['Characters/NPCs/Lucan Grey.md']);
     assert.ok(!m.warnings.some((w) => w.note === 'Characters/NPCs/Broken.md'));
     // a vault-wide one (note null) stays
     assert.ok(m.warnings.some((w) => w.kind === 'ambiguous-name'));
@@ -482,7 +484,8 @@ describe('run sheet reader', () => {
       if (Array.isArray(v)) v.forEach(walk);
       else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (k === 'key') keys.push(x); else walk(x); }
     };
-    walk(m);
+    // model.scenes echoes the beats' and spots' keys on purpose (the Stage's scene keys); its own are checked in run-sheet-scenes-model
+    walk({ ...m, scenes: undefined });
     assert.ok(keys.length > 20);
     assert.deepStrictEqual(keys.filter((k, i) => keys.indexOf(k) !== i), []);
     assert.strictEqual(m.beats[0].foes.filter((f) => f.note === 'Creatures/Frost Wolf.md').length, 5);
@@ -545,7 +548,7 @@ const sessionIndex = (dir, rel, { number, chapter, log, status = 'played' }) => 
 ].join('\n'));
 const tableLog = (dir, rel, session, rows) => write(dir, rel, [
   '---', 'type: session-table-log', `session: "[[${session}]]"`, 'canon_status: AUTHORITATIVE', 'created_by: manual',
-  'publish: false', '---', '', '## Where everyone ended', '', '- [[Ada Moss]] at [[The Gate]]', '',
+  'publish: false', '---', '', '## Last placed at the table', '', '- [[Ada Moss]] at [[The Gate]]', '',
   '## Vitals at the end', '', '| Who | HP | Conditions |', '|-----|----|------------|', ...rows, '',
 ].join('\n'));
 const S1 = `${CH1}/Sessions/Session 01/Session 01 - The Road.md`;
@@ -1103,6 +1106,30 @@ describe('places the party can go', () => {
   });
 });
 
+// #916: the fight rows' type-in damage box, a vault setting beside the colours
+describe('the rows\' damage box setting', () => {
+  it('the model carries rowDamageBox: off unless the vault says true', () => {
+    assert.strictEqual(readRunSheet(copy(), PLAN, { party: PARTY }).rowDamageBox, false);
+    const dir = copy();
+    writeSettings(dir, { 'vault.system': 'dnd5e', 'vault.run_sheet.row_damage_box': true });
+    assert.strictEqual(readRunSheet(dir, PLAN, { party: PARTY }).rowDamageBox, true);
+    const off = copy();
+    writeSettings(off, { 'vault.system': 'dnd5e', 'vault.run_sheet.row_damage_box': false });
+    assert.strictEqual(readRunSheet(off, PLAN, { party: PARTY }).rowDamageBox, false);
+  });
+});
+
+// The one-section setting is retired (one run sheet): a vault that still writes it reads, and the model has no oneSection
+describe('the retired one-section setting', () => {
+  it('a vault that still writes it reads, and the model carries no oneSection', () => {
+    const dir = copy();
+    writeSettings(dir, { 'vault.system': 'dnd5e', 'vault.run_sheet.one_section': false, 'vault.run_sheet.row_damage_box': true });
+    const m = readRunSheet(dir, PLAN, { party: PARTY });
+    assert.ok(!('oneSection' in m));
+    assert.strictEqual(m.rowDamageBox, true);
+  });
+});
+
 // plan 6a Task 8: the side colours are a vault setting
 describe('side colours', () => {
   it('the model carries sideColours', () => {
@@ -1221,5 +1248,110 @@ describe('readSheet with an index the story order lacks', () => {
     const ghost = 'Chapters/Chapter 3/Sessions/Session 15/Session 15 - Not Filed Here.md';
     const m = readSheet(dir, { session: { index: ghost, title: 'Session 15', chapter: 'Chapters/Chapter 3/Chapter 3.md', number: 15, after: 'Chapters/Chapter 3/Sessions/Session 14/Session 14 - Ledger.md' } });
     assert.strictEqual(m.cast.find((c) => c.note === 'Characters/NPCs/Corvin Tash.md').foe.hpNow, 6);
+  });
+});
+
+// #959 (Ant: "just because I print it out, doesnt mean I dont also want to show it on the big screen"): a paper a
+// Handouts row names may be Shown though the site does not publish it yet. Held back (both reviews of #959): a note any
+// row marks as the Keeper's (a comment included), a row only in a gm-only part, a withheld note, a note whose own name
+// says Keeper, and a hidden folder's
+describe('a handout the Plan names is showable, published or not (#959)', () => {
+  it('an unpublished document is offered; each hold keeps its own note back', () => {
+    const dir = copy();
+    const note = (rel, fm) => write(dir, rel, `---\nname: ${path.basename(rel, '.md')}\n${fm}\nportrait: paper.png\n---\n\nWords.\n`);
+    write(dir, '_attachments/paper.png', 'png');
+    note('Documents/Roy Register.md', 'type: document\npublish: false');
+    note('Documents/Ledger A.md', 'type: document\npublish: false');
+    note('Documents/Ledger B.md', 'type: document\npublish: false');
+    note('Documents/Ledger C.md', 'type: document\npublish: false');
+    note('Documents/Twice.md', 'type: document\npublish: false');
+    note('Documents/Idol.md', 'type: prop\nwithheld: true');
+    write(dir, 'Documents/Plain Paper.md', '---\nname: "Keeper\'s Paper"\ntype: document\npublish: false\nportrait: paper.png\n---\n\nWords.\n');
+    note('Secret Papers/Hidden Note.md', 'type: document\npublish: false');
+    fs.appendFileSync(path.join(dir, '_meta', 'vault-config.yaml'), 'player_site:\n  hide:\n    folders:\n      - Secret Papers\n');
+    const p = path.join(dir, PLAN);
+    const row = (n, status, notes) => `| [[${n}]] | Scene 2 | ${status} | ${notes} |`;
+    fs.writeFileSync(p, readText(p).replace("| [[Ash's Note]] | Scene 1 | to build | What Ash passes down the wall |", [
+      "| [[Ash's Note]] | Scene 1 | to build | What Ash passes down the wall |",
+      row('Roy Register', 'printed', 'The list of the Thirty'),
+      row('Ledger A', 'Keeper only', 'not for them'),
+      row('Ledger B', 'printed', 'the full one <!-- Keeper only -->'),
+      row('Twice', 'Keeper only', 'the full one'),
+      row('Twice', 'printed', 'the copy'),
+      row('Idol', 'printed', 'the idol'),
+      row('Plain Paper', 'printed', 'a paper'),
+      row('Hidden Note', 'printed', 'in a hidden folder'),
+      '',
+      '<!-- gm-only -->',
+      '| Handout | Scene | Status | Notes |',
+      '|---|---|---|---|',
+      row('Ledger C', 'printed', 'the list'),
+      '<!-- /gm-only -->',
+    ].join('\n')));
+    const m = readRunSheet(dir, PLAN, { party: PARTY });
+    const offered = m.showableDocs.filter((x) => x.startsWith('Documents/') || x.startsWith('Secret Papers/'));
+    assert.deepStrictEqual(offered, ['Documents/Roy Register.md']);
+    assert.equal(m.docNotes['Documents/Roy Register.md'].name, 'Roy Register');
+    assert.ok(m.docNotes['Documents/Roy Register.md'].portrait, 'it has a picture, so its row gets Show');
+  });
+});
+
+// One run sheet, Task 5: a scene's details read their treasure, a person's known-as name and a foe's prep note from
+// model.scenes, so the page never has to find the beat behind a scene for them.
+describe('run sheet reader: a scene\'s treasure, known-as names and prep notes (One run sheet, Task 5)', () => {
+  it('a scene carries its own Treasure block and each foe\'s hoard, both, by foe', () => {
+    const m = readRunSheet(copy(), PLAN, { party: PARTY });
+    const scene = (title) => m.scenes.find((s) => s.name === title);
+    const WOLF = 'Creatures/Frost Wolf.md';
+    // The Gate lists its own Treasure AND fights the Frost Wolf: the details show both lists
+    assert.deepStrictEqual(scene('The Gate').treasure.map((t) => t.text), ['A silver bell clapper', 'Forty coins in the wall niche']);
+    assert.deepStrictEqual(scene('The Gate').hoards, [{ note: WOLF, name: 'Frost Wolf', items: [{ text: 'A wolf-tooth necklace', box: false }] }]);
+    const gate = m.beats.find((b) => b.title === 'The Gate');
+    assert.deepStrictEqual(scene('The Gate').treasure.map((t) => t.key), gate.treasure.map((t) => t.key));
+    // wrap-up's loot keeps foes.js's rule: a scene that lists its own stands alone
+    assert.deepStrictEqual(gate.treasure.map((t) => t.text), ['A silver bell clapper', 'Forty coins in the wall niche']);
+    // The Wolves Return lists none of its own: only the hoard
+    assert.deepStrictEqual(scene('The Wolves Return').treasure, []);
+    assert.deepStrictEqual(scene('The Wolves Return').hoards.map((h) => [h.name, h.items.map((t) => t.text)]), [['Frost Wolf', ['A wolf-tooth necklace']]]);
+    // a scene with neither has two empty lists
+    assert.deepStrictEqual([scene('The Bell Tower').treasure, scene('The Bell Tower').hoards], [[], []]);
+  });
+
+  it('a carried-over scene note reads as a beat: its prep text, Treasure, foes\' hoards and GM notes', () => {
+    const dir = copy();
+    write(dir, 'Chapters/Chapter 1/Scenes/Unplayed.md', '---\ntype: scene\nchapter: "[[Chapter 1]]"\nstatus: planned\n---\n\n**Situation:** A scene nobody has used yet.\n\n**Starts it:** a knock\n\n**NPCs**\n- **[[Frost Wolf]] (2):** at the door\n\n**Treasure**\n- A brass key\n\n<!-- gm-only -->\n\n## GM Notes\n\nGMNOTE-Unplayed\n\n<!-- /gm-only -->\n');
+    const m = readRunSheet(dir, PLAN, { party: PARTY });
+    const sn = m.scenes.find((s) => s.sceneNote === 'Chapters/Chapter 1/Scenes/Unplayed.md');
+    assert.ok(sn && sn.key.startsWith('sn-'), 'carried over');
+    assert.match(sn.noteBeat.situation, /A scene nobody has used yet/);
+    assert.match(sn.noteBeat.startsIt, /a knock/);
+    assert.match(sn.noteBeat.gmNotes, /GMNOTE-Unplayed/);
+    assert.deepStrictEqual(sn.treasure.map((t) => t.text), ['A brass key']);
+    assert.deepStrictEqual(sn.hoards.map((h) => [h.name, h.items.map((t) => t.text)]), [['Frost Wolf', ['A wolf-tooth necklace']]]);
+    // a carried-over scene note that will not read as a scene says so once, instead of showing nothing silently
+    const dir2 = copy();
+    write(dir2, 'Chapters/Chapter 1/Scenes/Odd#Hash.md', '---\ntype: scene\nchapter: "[[Chapter 1]]"\nstatus: planned\n---\n\n**Situation:** odd.\n');
+    const m2 = readRunSheet(dir2, PLAN, { party: PARTY });
+    const odd = m2.scenes.find((s) => s.sceneNote === 'Chapters/Chapter 1/Scenes/Odd#Hash.md');
+    assert.ok(odd && odd.noteBeat === null);
+    assert.deepStrictEqual(m2.warnings.filter((w) => w.kind === 'scene-unreadable').map((w) => w.note), ['Chapters/Chapter 1/Scenes/Odd#Hash.md']);
+    assert.ok(!m2.warnings.some((w) => w.kind === 'scene-unreadable' && w.note.endsWith('Unplayed.md')), 'a scene note that reads gives none');
+    // none of the scene note's warnings join the Plan's
+    assert.ok(!m.warnings.some((w) => w.note === sn.sceneNote && /NPCs|Place/.test(w.text)), JSON.stringify(m.warnings.filter((w) => w.note === sn.sceneNote)));
+  });
+
+  it('a person carries the who line\'s known-as name when it differs, and a foe its prep note', () => {
+    const dir = copy();
+    write(dir, 'Characters/NPCs/Half Clerk.md', '---\nname: Half Clerk\ntype: npc\n---\n\n## GM Notes\n\n### Stats\n\nHalf Clerk, AC 12\n');
+    const p = path.join(dir, PLAN);
+    fs.writeFileSync(p, readText(p).replace('## Contingency Scenes', '### Scene 6: The Counting House\n**Type:** social\n**Situation:** Ledgers.\n**NPCs**\n- **[[Half Clerk]]:** counts the coins\n\n## Contingency Scenes'));
+    const m = readRunSheet(dir, PLAN, { party: PARTY });
+    const gate = m.scenes.find((s) => s.name === 'The Gate');
+    const lucan = gate.people.find((x) => x.note === LUCAN_NOTE);
+    assert.strictEqual(lucan.knownAs, 'Lucan');
+    assert.ok(!('knownAs' in gate.people.find((x) => x.note === 'Characters/NPCs/Brother Ash.md')), 'no known-as when the line names them by their name');
+    const clerk = m.scenes.find((s) => s.name === 'The Counting House').people.find((x) => x.note === 'Characters/NPCs/Half Clerk.md');
+    assert.match(clerk.prepNote, /no hit points/);
+    assert.ok(!('prepNote' in lucan), 'a foe with nothing missing has none');
   });
 });

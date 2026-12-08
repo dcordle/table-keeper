@@ -19,6 +19,7 @@ const ADA = 'Characters/PCs/Ada Moss.md';
 const BEN = 'Characters/PCs/Ben Hart.md';
 const PARTY = [ADA, BEN];
 const GILT = 'Characters/NPCs/Masked Gilt.md';
+const LUCAN = 'Characters/NPCs/Lucan Grey.md';
 const ABBOT = 'Characters/NPCs/Hidden Abbot.md';
 const WYRM = 'Creatures/Glacier Wyrm.md';
 const MEPHIT = 'Creatures/Ice Mephit.md';
@@ -75,10 +76,48 @@ const STEPS = [
     },
   },
   {
+    // #982: the party's companion placed with Ada, as the page sends it (`move` with `companion: true`), goes up with her
+    // by the person word and no picture: the players have not seen Lucan yet, so neither his name nor his gm alias
+    name: '1b the party\'s companion placed with Ada, unseen',
+    run: async (t) => {
+      await t.send([{ type: 'move', pc: LUCAN, companion: true, to: { beat: gate(t).key, spot: null, title: gate(t).title } }]);
+      const v = await t.view();
+      const word = t.model.withheldWords.person;
+      if (!v.panels.some((p) => (p.party || []).some((x) => x.name === word && x.pic === null))) throw new Error(`the companion is not up with Ada by the person word: ${JSON.stringify(v.panels)}`);
+    },
+  },
+  {
+    // Shown, he is seen: his own name, with the party (never also among the panel's people)
+    name: '1c the companion Shown',
+    allow: ['Lucan Grey'],
+    run: async (t) => {
+      await t.send([{ type: 'show', group: gate(t).key, note: LUCAN, on: true }]);
+      const v = await t.view();
+      if (!v.panels.some((p) => (p.party || []).some((x) => x.name === 'Lucan Grey'))) throw new Error(`Lucan is not up by name: ${JSON.stringify(v.panels)}`);
+      if (v.panels.some((p) => p.people.some((x) => x.name === 'Lucan Grey'))) throw new Error('Lucan is also among the people');
+    },
+  },
+  {
     name: '2a show Masked Gilt',
     allow: ['Masked Gilt'],
     pics: ['gilt-face.png'],
     run: async (t) => { await t.send([{ type: 'show', group: gate(t).key, note: GILT, on: true }]); },
+  },
+  {
+    // Show over everything (the overlay): his true face asked for while the mask is on, by his note and by the picture
+    // alone, and the Keeper's plate: each refused, nothing new reaches the players; his own masked face goes up
+    name: '2a2 over everything: a true face and a Keeper plate refused',
+    run: async (t) => {
+      for (const o of [{ note: GILT, pic: '_attachments/truename-face.png' }, { pic: '_attachments/truename-face.png' }, { pic: './_attachments/truename-face.png' }, { pic: '_attachments/gate-gm-secret.png' }, { note: GM_MAP }]) {
+        await t.send([{ type: 'overlay', ...o }]);
+        const v = await t.view();
+        if (v.overlay) throw new Error(`refused overlay went up: ${JSON.stringify(o)} -> ${JSON.stringify(v.overlay)}`);
+      }
+      await t.send([{ type: 'overlay', note: GILT }]);
+      const v = await t.view();
+      if (!v.overlay || v.overlay.caption !== 'Masked Gilt') throw new Error(`his masked face is not up: ${JSON.stringify(v.overlay)}`);
+      await t.send([{ type: 'overlay' }]);
+    },
   },
   {
     name: '2b unmask him',
@@ -93,6 +132,18 @@ const STEPS = [
     run: async (t) => { await t.send([{ type: 'show', group: gate(t).key, note: ABBOT, on: true }]); },
   },
   {
+    // the withheld Abbot over everything, by his note and by his face: refused
+    name: '3b over everything: the withheld Abbot refused',
+    run: async (t) => {
+      for (const o of [{ note: ABBOT }, { note: ABBOT, pic: '_attachments/abbot-face.png' }, { pic: '_attachments/abbot-face.png' }]) {
+        await t.send([{ type: 'overlay', ...o }]);
+        const v = await t.view();
+        if (v.overlay) throw new Error(`refused overlay went up: ${JSON.stringify(o)}`);
+      }
+      await t.send([{ type: 'overlay' }]);
+    },
+  },
+  {
     name: '4a show the player map',
     allow: ['Map of the Gate'],
     pics: ['gate-map.png'],
@@ -101,6 +152,17 @@ const STEPS = [
   {
     name: '4b a backdrop naming the GM map',
     run: async (t) => { await t.send([{ type: 'backdrop', group: gate(t).key, note: GM_MAP }]); },
+  },
+  // #919, PRENTICE review 2: Hand over's Show, a handout behind the panel (the test writes both notes into its copy)
+  {
+    name: '4c show a published handout',
+    allow: ['Torn Letter'],
+    pics: ['gate-map.png'],
+    run: async (t) => { await t.send([{ type: 'backdrop', group: gate(t).key, note: 'Documents/Torn Letter.md' }]); },
+  },
+  {
+    name: '4d a backdrop naming an unpublished handout',
+    run: async (t) => { await t.send([{ type: 'backdrop', group: gate(t).key, note: 'Documents/Keeper Draft.md' }]); },
   },
   {
     name: '5 fight at the Gate',

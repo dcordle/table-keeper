@@ -1,12 +1,13 @@
 'use strict';
-// The GM page's fight view (spec §6.4, §6.5; plan 5b Task 10): one `RunSheetPage.parts` entry, loaded after
-// gm.js. Every change is an action through the page's one `dispatch` (fight.js reduces it, here and on the
-// server); rows are built with fight-math's `rowsForFight`/`joinRows` and travel in the action, so `reduce`
-// never sees the model. Rolls come from the server's `/api/roll`: no dice here.
+// The run sheet's one fight view (spec §6.4, §6.5; plan 5b Task 10): one `RunSheetPage.parts` entry, loaded after
+// stage-fight-host.js, which defines `RunSheetPage` for it. Every change is
+// an action through the page's one `dispatch` (fight.js reduces it, here and on the server); rows are built
+// with fight-math's `rowsForFight`/`joinRows` and travel in the action, so `reduce` never sees the model.
+// Rolls come from the server's `/api/roll`: no dice here.
 //
 // While a fight runs (and is not paused) it takes the middle column, `#side`: the turn order, one line per
 // row, in its own scroll box under a toolbar that stays put, with the acting creature's panel under it (beside
-// it once the middle is wide enough: gm.js's layout). The right pane, `#sheet`, holds only the fight's beat cut
+// it once the middle is wide enough: the page's layout, stage-fight-host.js). The right pane holds only the fight's beat cut
 // (`pane`). Paused, the beats come back with a strip of the order kept at the top. After End fight, a box above
 // the beat lists every status still on.
 //
@@ -20,10 +21,12 @@
   const GMath = window.RunSheetGurpsMath || null;
   // CoC's melee (Task 16): the levels, the dice on an attack and the result line, the reducer's own helpers
   const CMath = window.RunSheetCocMath || null;
+  const SI = window.RunSheetStatusIcons || null;   // the statuses' icons (#922)
   if (!RP || !FM || !RS || !Fight) return;
   const { esc } = RP;
   const $ = (s) => document.querySelector(s);
-  const first = (n) => String(n || '').split(' ')[0];
+  // a person's short name, as the players' screen names them (fix wave FV, C6: never "Havildar", a rank)
+  const first = (n) => FM.shortName(n);
   const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
   const sign = (n) => (isNum(n) ? (n >= 0 ? `+${n}` : String(n)) : '+0');
   const attr = (k, v) => `[${k}="${CSS.escape(v)}"]`;
@@ -34,6 +37,8 @@
   // D&D's, for a model with no words of its own
   // the entry box's refusal comes from the system (rules.words.entryInvalid); this is only for a model that has none
   const INVALID = 'Not a number the box takes';
+  // A status typed on a PC or ally row reaches the players word for word (Review L7): the `other…` box's placeholder
+  const OTHER_STATUS_PLACEHOLDER = 'other… (players see it as typed)';
 
   const ui = {
     fightId: null, peek: null, peekTurn: null,
@@ -45,7 +50,7 @@
     addHidden: false,
     // a group note's stat lines on offer under the Add line (#880): { note, ticks: { at: true }, counts: { at: words } }
     offer: null,
-    // the row last hurt or set Out, read off the order as it changes (#897 d, lastHurt): { fight, hp, out, last }
+    // the row last down (Out, 0 HP, a down status), read off the order as it changes (#897 d, lastDropped): { fight, down, last }
     hurt: null,
     // the strip after a "+ New" add (#897 e): { ids, name, vals: { key: words }, bad: { key: true } }, until Apply or Later
     quick: null,
@@ -59,6 +64,9 @@
     refused: {},
     // the PCs whose spells fold is open (GURPS, Task 10): note -> true
     spellsOpen: {},
+    // a foe's Attacks fold (GURPS, #917): row id -> true while open; the weapon list once read ({ weapons, why }), the
+    // levels each note's stat block gives ({ note: { skill: level } }), and the words typed in each row's search
+    weapOpen: {}, weaponList: null, weaponLevels: {}, weaponFind: {}, weaponPicked: {}, weaponAsking: {},
     // the hit chips' memory (GURPS, Task 12): row id -> { type, location } last sent, listed first; the page's only,
     // for the night (never the vault or the Table Log)
     lastHit: {},
@@ -92,7 +100,14 @@
     shot: null, shotMem: {},
     // while the order's measure row is drawn (measureRows): { attacker }, the attacker it is drawn against
     measure: null,
+    // the acting panel's Damage / healing controls (#916), kept through redraws: row id -> { amount, pool, type,
+    // location, side } (fight-math's panelEntry builds the row box's entry from them)
+    pe: {},
   };
+  // #916: the type-in box on each row is a vault setting (vault.run_sheet.row_damage_box), off unless set. Off, damage
+  // and healing go in the acting panel's controls, which build the entry the box would take and send it the box's way
+  // (enterBox, cocEnter, dmgExtreme), through `panelBox`: the maths stays in parseEntry and the reducer.
+  const rowBox = () => Boolean(model() && model().rowDamageBox);
 
   const model = () => RP.model();
   const state = () => RP.state();
@@ -214,38 +229,7 @@
   }
   const rowOfKey = (key, n) => key.split('|').slice(n).join('|');
 
-  // ------------------------------------------------------------------ starting, adding
-  // `here` is Fight here's: { at, place }, the beat's or hub spot's key and the place note (a place beat is one
-  // by itself).
-  function startFight(key, here = null) {
-    const d = RP.derived();
-    const b = d.beats.find((x) => x.key === key);
-    if (!b || state().fight) return;
-    const id = RP.nextId();
-    // a contingency has no PCs of its own: the focused group fights it (decision 13). Fight here ticks only the
-    // PCs at the place, and nobody when none stands there (final review P4.7): the focused group is on Add.
-    const focus = RP.focusedPcGroup();
-    const groups = b.contingency ? [focus].filter(Boolean) : undefined;
-    const at = here ? here.at : b.placeBeat ? key : null;
-    const built = FM.rowsForFight({ model: model(), derived: d, state: state(), beatKey: key, groups, idBase: id, ...(at ? { at } : {}) });
-    // Fight here where no PC stands (#914): the place goes up as its own panel, beside the others, with the order on
-    // it; no other panel's place changes. PCs who stand there already have it as theirs.
-    const nobody = !built.rows.some((r) => r.kind === 'pc' && r.in);
-    const own = at && nobody ? at : null;
-    const groups2 = own && !built.groups.includes(own) ? built.groups.concat(own) : built.groups;
-    RP.ui.focus = key;
-    // Show goes to the fight's own panel; who fights is still the focused group of PCs (RP.focusedPcGroup)
-    if (own) RP.ui.focusGroup = own;
-    ui.mine = id;
-    RP.ui.pane = 'cut';
-    RP.dispatch({ type: 'fightStart', beat: key, title: b.title, groups: groups2, rows: built.rows, thresholds: built.thresholds, carried: carried(d), rules: model().rules.fight });
-    // after fightStart, so the fight takes the id nextId() reserved for its rows (CodeRabbit, #924)
-    if (own) RP.dispatch({ type: 'openPanel', group: own, place: here ? here.place : b.place || null });
-    // the pane opens at its top, whatever the run sheet's scroll was (review F3)
-    RP.paneTop();
-    const g = state().fight;
-    if (g && g.id === id) pickBlank(g.rows.map((r) => r.id));
-  }
+  // ------------------------------------------------------------------ adding
   // A blank row reached (Task 23, D3a): Add with blank rows, or Fight bringing them in, picks the first for the panel
   // and puts the cursor in that panel's first empty box, in view. Only where the panel has boxes (CoC, GURPS): D&D's
   // blank row is typed on its row, as before.
@@ -269,22 +253,6 @@
     const el = k ? RP.focusTo(attr(STAT[k].k, b.dataset[k])) : null;
     if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
-  // Fight here at a place (plan 6a Task 7): its place beat first (the reader's key, so a second Fight here
-  // finds it again), then the fight. Nobody moves.
-  // A place the Plan has a beat (or hub spot) for fights on that beat, with its planned foes, as its own Fight
-  // does (review I1). The place beat's "Improvised beat." line is not written: "Fight starts at…" says it (M4).
-  function fightHere(note) {
-    const key = (model().placeKeys || {})[note];
-    if (!key || state().fight) return;
-    // a night with no Plan: the crew the sheet has not placed stand where the record has them first (Task 8, P7)
-    if (model().record && RP.placeCrew) RP.placeCrew();
-    // the beat or spot where a PC of the focused group stands now, else the first unvisited (final review O2)
-    const plan = RS.planTarget(model(), state(), note, groupPcs(RP.focusedPcGroup()));
-    if (plan) { startFight(plan.beat, { at: plan.spot || plan.beat, place: note }); return; }
-    if (!RP.derived().beats.some((b) => b.key === key)) RP.dispatch({ type: 'improvise', key, title: RP.nameOf(note), place: note, quiet: true });
-    startFight(key);
-  }
-
   // What the Add box searches: the cast, and the group notes with stat lines (#880), which open their offer
   const groupsOf = () => model().groups || [];
   const groupOf = (note) => groupsOf().find((g) => g.note === note) || null;
@@ -295,8 +263,14 @@
     if (!f) return;
     const d = RP.derived();
     const id = RP.nextId();
-    const j = FM.joinRows({ model: model(), derived: d, state: s, fight: f, add, idBase: id });
+    // a crew's join only (`group`): `placements` counts a PC planned for a scene not up yet there (the Stage's), so
+    // "+ <crew> planned for <scene>" brings the PCs its offer names; a beat's or a name's join goes by where PCs stand
+    const positions = add.group && RP.placements ? RP.placements() : undefined;
+    const j = FM.joinRows({ model: model(), derived: d, state: s, fight: f, add, idBase: id, positions });
     if (j.refused) { RP.note(j.refused, { id: `refused:${id}` }); return; }
+    // a crew only planned for a scene not up joins the fight, not the scene: its key stays out of the fight's groups, so
+    // the scene never reads as played (reached) for a fight that never ran there
+    if (add.group && planned(add.group)) j.groups = j.groups.filter((g) => g !== add.group);
     if (!j.rows.length && !j.tick.length && !j.groups.length) return;
     ui.addSay = j.once ? `${j.once} is one person: added once` : '';
     RP.dispatch({ type: 'fightJoin', fight: f.id, rows: j.rows, tick: j.tick, groups: j.groups, thresholds: j.thresholds, label: label || '', carried: carried(d), planned: Boolean(add.group || add.beat) });
@@ -354,7 +328,15 @@
     if (say) say.textContent = ui.addSay;
   }
   const groupPcs = (key) => ((RP.groups().find((g) => g.key === key) || {}).pcs || []);
-  const groupWho = (key) => groupPcs(key).map((p) => first(pcName(p))).join(', ');
+  // everyone the group's join brings: a PC only planned there, in a group others stand in, says so (the Stage's plannedPcs)
+  const groupWho = (key) => {
+    const g = RP.groups().find((x) => x.key === key) || {};
+    const pl = new Set(g.plannedPcs || []);
+    return groupPcs(key).map((p) => `${first(pcName(p))}${pl.has(p) ? ' (planned)' : ''}`).join(', ');
+  };
+  // a group only planned for a scene not up yet (the Stage's): it reads "planned for <scene>", never "at"
+  const planned = (key) => Boolean((RP.groups().find((g) => g.key === key) || {}).planned);
+  const atWord = (key) => (planned(key) ? 'planned for' : 'at');
 
   // ------------------------------------------------------------------ turns
   const missingInit = (f) => f.rows.filter((r) => r.kind === 'pc' && r.in && !isNum(r.ini));
@@ -473,6 +455,12 @@
   }
 
   // ------------------------------------------------------------------ drawing: the order
+  // A row's name, its trailing number kept apart (a span that never shrinks): where the name must be cut, "Deep One Hy… 2"
+  // still tells group mates apart. The words are the same; only the cut falls before the number.
+  function nameParts(name) {
+    const m = /^(.*\S)(\s+\d+)$/.exec(String(name || ''));
+    return m ? `<span class="nmh">${esc(m[1])}</span><span class="nmn">${esc(m[2])}</span>` : esc(name);
+  }
   // The system's statuses (rules.statuses); Concentrating and Exhaustion only where its toggles have them.
   function statusSelect(r) {
     const conds = new Set(r.conds || []);
@@ -483,7 +471,7 @@
     return `<select data-fstatus="${esc(r.id)}" aria-label="Add a status to ${esc(r.gmName)}"><option value="">+ status</option>${opts}${conc}${ex}<option value="other">other…</option></select>`;
   }
   // A row's statuses share one strip that takes the row's leftover width; when they do not all fit, the row gets
-  // a second line of its own that lists them by name (fitChips; final review, for the GM's eye: a boss read "+4").
+  // a second line of its own that lists them all (as icons since #922, each named in its title) (fitChips; final review, for the GM's eye: a boss read "+4").
   // So statuses never widen the order (review I1, v8's strip), and the acting panel lists them all too.
   const statusKey = (label) => (/^Exhaustion /.test(label) ? 'Exhaustion' : label);
   // The marks the fight sets (GURPS's Reeling and 0 or less, Tired) go in the same strip, never the minus-HP lines
@@ -497,14 +485,27 @@
     const bout = CMath && typeof CMath.boutText === 'function' && cocRules() ? CMath.boutText(r.bout) : '';
     return [].concat(consequences() && isNum(r.shock) && r.shock > 0 ? [`Shock \u2212${r.shock}`] : [], bout ? [bout] : [], (r.cards || []).length ? [CARD_WAITING] : []);
   };
+  // A status on the row's strip as its icon (#922): the name in the title and for a screen reader, a figure it carries
+  // after it (Exhaustion 3: the 3), coloured by its kind. One with no drawing (typed by the GM) keeps its words.
+  const iconOf = (label) => (SI && SI.inner(label)) || null;
+  const icAttrs = (ic) => ` ic k-${ic.kind}"${ic.figure ? ` data-v="${esc(ic.figure)}"` : ''}`;
+  // the drawing alone, before a status's words (the panel's list, the fight's end)
+  const iconBefore = (label) => { const ic = iconOf(label); return ic ? `<span class="sti k-${ic.kind}" aria-hidden="true">${SI.iconFor(label).svg}</span>` : ''; };
   function chips(r, bloodied) {
-    const one = (label) => `<button type="button" class="chip" data-fun="${esc(`${r.id}|${statusKey(label)}`)}" title="Remove ${esc(label)}">${esc(label)} ✕</button>`;
+    const one = (label) => {
+      const ic = iconOf(label);
+      const at = `data-fun="${esc(`${r.id}|${statusKey(label)}`)}"`;
+      if (ic) return `<button type="button" class="chip${icAttrs(ic)} ${at} title="${esc(`${label}. Click: remove`)}" aria-label="${esc(`Remove ${label}`)}">${ic.html}</button>`;
+      return `<button type="button" class="chip" ${at} title="Remove ${esc(label)}">${esc(label)} ✕</button>`;
+    };
+    // a status the fight sets: its icon, or its words
+    const auto = (cls, m) => { const ic = iconOf(m); return ic ? `<span class="chip ${cls}${icAttrs(ic)} title="${esc(m)}">${ic.html}</span>` : `<span class="chip ${cls}">${esc(m)}</span>`; };
     const all = Fight.statusesOf(r);
     const bl = bloodied ? FM.bloodiedWord(words()) : '';
     const marks = marksOn(r);
     const owe = owedChips(r);
-    const h = (bl ? `<span class="chip auto">${esc(bl)}</span>` : '') + marks.map((m) => `<span class="chip auto mark">${esc(m)}</span>`).join('')
-      + owe.map((m) => `<span class="chip auto owe">${esc(m)}</span>`).join('') + all.map(one).join('');
+    const h = (bl ? auto('auto', bl) : '') + marks.map((m) => auto('auto mark', m)).join('')
+      + owe.map((m) => auto('auto owe', m)).join('') + all.map(one).join('');
     const names = (bl ? [bl] : []).concat(marks, owe, all);
     // always there, empty or not, so a first status never moves the row's other items (or the order's width)
     return `<span class="chips"${names.length ? ` title="${esc(names.join(', '))}"` : ''}>${h}</span>`;
@@ -544,14 +545,22 @@
     for (const f of Object.keys(STAT)) {
       if (ui.bad[badKey(STAT[f].k, id)]) out.push(`<span class="badnum" role="status" data-badfor="${f}" title="${esc(statName(f))}">${BAD_NUMBER}</span>`);
     }
+    // with no box on the row (#916) the amount is typed in the panel, but the row still says it waits: the panel may
+    // be on another row by the time the GM looks (PRENTICE #916 review 1)
+    const typed = rowBox() ? ui.pending[id] : String((ui.pe[id] || {}).amount || '').trim();
     if (ui.refused[id]) out.push(`<span class="badnum refnum" role="status">${esc(ui.refused[id].why)}</span>`);
-    else if (ui.pending[id] && !(ui.dmg && ui.dmg.on === id)) out.push(`<span class="pendnum" role="status" title="Damage or healing typed, not applied yet">${PENDING}</span>`);
+    else if (typed && !(ui.dmg && ui.dmg.on === id)) out.push(`<span class="pendnum" role="status" title="Damage or healing typed, not applied yet">${PENDING}</span>`);
     // the last hit's working (GURPS, Task 12): one line, clipped, all of it in the title
     const hit = (rowById(id) || {}).hit;
     if (hit && hit.line) out.push(`<span class="hitline" title="${esc(hit.line)}">${esc(hit.line)}</span>`);
+    // a row the system keeps up at 0 HP or less (GURPS: HT each turn to stay conscious, B419) says so beside its Reeling, on
+    // the second line so the order's width never moves (the decision of 2026-12-05)
+    const rr = rowById(id);
+    const wnd = (rules().players || {}).wound || {};
+    if (wnd.zeroUp === true && rr && rr.in && isNum(rr.hp) && rr.hp <= 0 && !isDropped(rr)) out.push(`<span class="upnote" role="status">${esc((wnd.words || [])[2] || 'Reeling')} · HT each turn</span>`);
     out.push(defRollLine2(id));
     out.push(meleeLine2(id));
-    out.push(dmgLine2(id));
+    if (rowBox()) out.push(dmgLine2(id));
     const st = (li && li.dataset.l2st) || '';
     if (st) out.push(`<span class="l2st">${st}</span>`);
     return out.join('');
@@ -585,7 +594,10 @@
     if (r.lrMax) c.push(`<button type="button" class="cnt ${r.lr ? '' : 'spent'}" data-flr="${esc(r.id)}" title="${r.lr ? 'Spend one Legendary Resistance' : 'None left. Click: back to full'}">${long ? 'Legendary Resistance' : 'LR'} ${r.lr}/${r.lrMax}</button>`);
     if (r.laMax && !long) c.push(`<button type="button" class="cnt ${r.la ? '' : 'spent'}" data-fla="${esc(`${r.id}|1`)}" ${r.la ? '' : 'disabled'} title="Spend one legendary action (they come back on its turn)">LA ${r.la}/${r.laMax}</button>`);
     if (r.laMax && long) c.push(`<span class="cnt">Legendary actions ${r.la}/${r.laMax}</span><button type="button" data-fla="${esc(`${r.id}|1`)}" ${r.la >= 1 ? '' : 'disabled'}>spend 1</button><button type="button" data-fla="${esc(`${r.id}|2`)}" ${r.la >= 2 ? '' : 'disabled'}>spend 2</button>`);
-    for (const x of r.recharge || []) {
+    // a recharge (a breath weapon) is rolled and spent on the creature's own turn, when its panel is up: the panel only,
+    // so a boss's row fits beside the open rail at 1280 px (#842). Legendary resistance and actions stay on the row:
+    // they are spent on other creatures' turns.
+    for (const x of long ? r.recharge || [] : []) {
       const rolled = long && x.rolled ? ` (recharge roll ${x.rolled.roll})` : '';
       c.push(`<button type="button" class="cnt ${x.ready ? '' : 'spent'}" data-frch="${esc(`${r.id}|${x.name}`)}" title="${esc(x.name)}: ${x.ready ? 'ready. Click: spent' : 'spent. Click: ready again'}">${esc(x.name)} ${x.ready ? '✓' : '✗'}${rolled}</button>`);
     }
@@ -651,14 +663,16 @@
     const cls = [cur ? 'cur' : '', r.out ? 'out' : '', r.in ? '' : 'bench', ui.area && ui.sel[r.id] ? 'sel' : '', side ? `side-${side}` : ''].join(' ');
     // the name takes its side's colour; its title keeps the word and the reason, e.g. "Ferrante (neutral: you set it)",
     // and always the name, a lair's too, so a name cut short is whole there (Task 38 fix round)
-    const name = `<span class="nm" data-fpeek="${esc(r.id)}" title="${esc(side ? `${r.gmName} (${side === 'pc' ? 'PC' : side}${r.sideFrom ? `: ${r.sideFrom}` : ''}). Show this one's panel` : `${r.gmName}. Show this one's panel`)}">${esc(r.gmName)}</span>`;
+    // a button (#947: a keyboard GM opens any row's panel), kept out of the Tab walk through a row's boxes (#867, Task 23):
+    // Alt+Enter on the row's tick box presses it. A lair row has no boxes, so its name takes a Tab stop of its own.
+    const name = `<button type="button" class="nm" tabindex="${r.kind === 'lair' ? 0 : -1}" data-fpeek="${esc(r.id)}" title="${esc(side ? `${r.gmName} (${side === 'pc' ? 'PC' : side}${r.sideFrom ? `: ${r.sideFrom}` : ''}). Show this one's panel` : `${r.gmName}. Show this one's panel`)}">${nameParts(r.gmName)}</button>`;
     if (r.kind === 'lair') {
       const owners = (r.of || []).map((id) => view.rows.find((x) => x.id === id)).filter(Boolean).map((x) => x.gmName);
       return `<li class="${cls} lair" data-frow="${esc(r.id)}"><span class="tk"></span><span class="ini fixed">20</span>${name}<span class="tag">loses ties${owners.length ? ` · ${esc(owners.join(', '))}` : ''}</span></li>`;
     }
     const tick = ui.area
-      ? `<input type="checkbox" data-fsel="${esc(r.id)}" ${ui.sel[r.id] ? 'checked' : ''} ${r.in ? '' : 'disabled'} aria-label="${esc(r.gmName)} is in the area">`
-      : `<input type="checkbox" data-ftick="${esc(r.id)}" ${r.in ? 'checked' : ''} aria-label="${esc(r.gmName)} is in this fight" title="In this fight">`;
+      ? `<input type="checkbox" data-fsel="${esc(r.id)}" ${ui.sel[r.id] ? 'checked' : ''} ${r.in ? '' : 'disabled'} aria-label="${esc(r.gmName)} is in the area" aria-keyshortcuts="Alt+Enter">`
+      : `<input type="checkbox" data-ftick="${esc(r.id)}" ${r.in ? 'checked' : ''} aria-label="${esc(r.gmName)} is in this fight" aria-keyshortcuts="Alt+Enter" title="In this fight. Alt+Enter: show this one's panel">`;
     const tg = toggles();
     const w = words();
     const rn = rowNumbers();
@@ -673,8 +687,20 @@
     const iniTitle = rolled() || !isNum(r.ini) ? '' : ` title="${esc(`${w.initiative || 'Initiative'} ${r.ini}${fromTag(r, 'ini')}`)}"`;
     h += statBox('data-fini', r, isNum(r.ini) ? r.ini : '', `class="ini" placeholder="${esc(iniHint)}" inputmode="${initPlaces() ? 'decimal' : 'numeric'}" autocomplete="off" aria-label="Initiative for ${esc(r.gmName)}"${iniTitle}`);
     h += `${name}${tags.length ? `<span class="tag">${esc(tags.join(' · '))}</span>` : ''}`;
-    if (r.kind === 'foe') h += `<button type="button" class="tg ${r.seen ? 'on' : ''}" data-fseen="${esc(r.id)}" aria-pressed="${!!r.seen}" title="${r.seen ? 'The players see its name. Click: back to its unseen word' : 'The players see its unseen word. Click: they have seen it'}">${r.seen ? 'seen' : 'unseen'}</button>`;
-    if (!r.in) return `${h}</li>`;
+    // how the players know it (#920): a pick of the three, each reached at once, so hiding an unnamed foe never
+    // passes through its name (PRENTICE #920 review 1)
+    if (r.kind === 'foe') {
+      const vis = visOf(r);
+      const opt = (k) => `<option value="${k}"${k === vis ? ' selected' : ''}>${k}</option>`;
+      h += `<select class="vis vis-${vis}" data-fvis="${esc(r.id)}" aria-label="${esc(`What the players know of ${r.gmName}`)}" title="${esc(VIS_TIPS[vis])}">${opt('named')}${opt('unnamed')}${opt('undetected')}</select>`;
+    }
+    // a foe or ally added by mistake, taken out of the fight whole: two clicks (a PC is ticked out instead). Not on the
+    // row whose turn it is once the fight has started (the reducer refuses it: Next first). A benched arrival has it too:
+    // it need not be ticked in just to be removed
+    const removeBtn = (r.kind === 'foe' || r.kind === 'ally') && !(f.started && f.turn === r.id)
+      ? RP.armBtn(`fightRemove:${r.id}`, '×', `class="tg frm" data-fremove="${esc(r.id)}" aria-label="${esc(`Remove ${r.gmName} from the fight (added by mistake)`)}"`,
+        `Remove ${r.gmName} from the fight, added by mistake: two clicks`) : '';
+    if (!r.in) return `${h}${removeBtn}</li>`;
     if (isNum(r.hp)) {
       const half = ui.area ? !!ui.ahalf[r.id] : r.half;
       // damage typed and left unapplied keeps its words and its mark, "Enter applies" (final review P4.1)
@@ -683,18 +709,25 @@
       const pend = dmgOn ? ui.dmg.entry : ui.pending[r.id] || (ui.refused[r.id] && ui.refused[r.id].words);
       // a caster's box says how a spell is paid (GURPS's `✦ f-3`)
       const ph = (r.caster && w.casterPlaceholder) || w.entryPlaceholder || '-37/+8/t5';
-      // with no ½ or Res beside it, the box is as wide as the system's placeholder, so all of it shows, with a little
+      // with no ½ beside it, the box is as wide as the system's placeholder, so all of it shows, with a little
       // room after its last letter (Task 37 fix round: it ran into the HP figure)
       const wide = tg.half ? '' : ` style="width: calc(${ph.length}ch + 12px)"`;
       // its title: the words in it, whole (a narrow box clips a long place, Task 25), else what it takes: the system's
       // whole hint where its placeholder is a short one (CoC's `-7 / +3…`), read out as the box's description too, so
       // hovering or a screen reader finds it (Task 38)
       const hint = tg.half ? '' : dmgOn ? DMG_HINT : (w.entryHint || ph);
-      const tip = String(pend || '').trim() || hint;
+      // Resisted is a standing state, turned on and off in the panel (#842: the row's Res made a boss's row too wide for
+      // the open rail at 1280 px; with no box the row never had one); the box says so while it is on
+      const resTip = tg.resisted && r.resisted ? RES_TIP : '';
+      const tip = [String(pend || '').trim() || hint, resTip].filter(Boolean).join('. ');
       const desc = hint && w.entryHint ? ` aria-description="${esc(hint)}"` : '';
-      h += `<input class="hpin${pend && !dmgOn ? ' pending' : ''}${dmgOn ? ' dmg' : ''}" data-fhp="${esc(r.id)}" data-tip="${esc(hint)}" value="${esc(pend || '')}" placeholder="${esc(dmgOn ? DMG_PLACEHOLDER : ph)}"${wide}${tip ? ` title="${esc(tip)}"` : ''}${desc} autocomplete="off" aria-label="Damage or healing for ${esc(r.gmName)}">`;
-      if (tg.half) h += `<button type="button" class="tg ${half ? 'on' : ''}" ${ui.area ? 'data-fahalf' : 'data-fhalf'}="${esc(r.id)}" aria-pressed="${!!half}" title="${ui.area ? 'Half for this area: a save' : 'Half: the next hit only (a save)'}">½</button>`;
-      if (tg.resisted) h += `<button type="button" class="tg ${r.resisted ? 'on' : ''}" data-fres="${esc(r.id)}" aria-pressed="${!!r.resisted}" title="Resisted: every hit halved until turned off">Res</button>`;
+      if (rowBox()) {
+        h += `<input class="hpin${pend && !dmgOn ? ' pending' : ''}${dmgOn ? ' dmg' : ''}${resTip ? ' res' : ''}" data-fhp="${esc(r.id)}" data-tip="${esc(hint)}"${resTip ? ` data-restip="${esc(resTip)}"` : ''} value="${esc(pend || '')}" placeholder="${esc(dmgOn ? DMG_PLACEHOLDER : ph)}"${wide}${tip ? ` title="${esc(tip)}"` : ''}${desc} autocomplete="off" aria-label="Damage or healing for ${esc(r.gmName)}">`;
+        if (tg.half) h += `<button type="button" class="tg ${half ? 'on' : ''}" ${ui.area ? 'data-fahalf' : 'data-fhalf'}="${esc(r.id)}" aria-pressed="${!!half}" title="${ui.area ? 'Half for this area: a save' : 'Half: the next hit only (a save)'}">½</button>`;
+      } else if (ui.area && tg.half) {
+        // the box is in the panel (#916); an area's own ½ stays on the row, where the area's rows are ticked
+        h += `<button type="button" class="tg ${half ? 'on' : ''}" data-fahalf="${esc(r.id)}" aria-pressed="${!!half}" title="Half for this area: a save">½</button>`;
+      }
     }
     const maxTitle = fromTag(r, 'max') ? ` title="${esc(`Max ${w.hp || 'HP'} ${r.max}${fromTag(r, 'max')}`)}"` : '';
     h += `<span class="hpv"${maxTitle}>${esc(isNum(r.hp) ? r.hp : '?')}/${statBox('data-fmax', r, isNum(r.max) ? r.max : '', `inputmode="numeric" autocomplete="off" aria-label="Maximum HP for ${esc(r.gmName)}"`)}</span>`;
@@ -707,8 +740,11 @@
     if (tg.gun) h += `<button type="button" class="tg ${r.gun ? 'on' : ''}" data-fgun="${esc(r.id)}" aria-pressed="${!!r.gun}" title="${esc(w.gunTitle || '')}">${esc(w.gun || 'gun')}</button>`;
     h += chips(r, view.bloodied.has(r.id));
     h += statusSelect(r);
-    if (ui.other[r.id]) h += `<input class="other" data-fother="${esc(r.id)}" placeholder="${esc(RP.OTHER_STATUS_PLACEHOLDER)}" autocomplete="off" aria-label="A status for ${esc(r.gmName)}, typed">`;
+    if (ui.other[r.id]) h += `<input class="other" data-fother="${esc(r.id)}" placeholder="${esc(OTHER_STATUS_PLACEHOLDER)}" autocomplete="off" aria-label="A status for ${esc(r.gmName)}, typed">`;
     if (r.kind === 'foe') h += `<button type="button" class="tg ${r.out ? 'on' : ''}" data-fout="${esc(r.id)}" aria-pressed="${!!r.out}">${r.out ? 'Back in' : 'Out'}</button>`;
+    // one more of this note (Stage Task 13): a numbered copy with the same note, portrait and figures
+    if (r.kind === 'foe' && r.note) h += `<button type="button" class="tg fmore" data-fmore="${esc(r.id)}" title="${esc(`One more ${r.name}: a numbered copy with the same figures`)}" aria-label="${esc(`One more ${r.name}`)}">+1</button>`;
+    h += removeBtn;
     if (tg.deathSaves && (r.kind === 'pc' || r.kind === 'ally') && (r.conds || []).includes('Down')) {
       const ds = r.ds || { s: 0, f: 0 };
       h += `<span class="ds">Saves <button type="button" data-fds="${esc(`${r.id}|s`)}" title="Death save successes (click: one more)">✓${ds.s}</button><button type="button" data-fds="${esc(`${r.id}|f`)}" title="Death save failures (click: one more)">✗${ds.f}</button></span>`;
@@ -778,7 +814,7 @@
     for (const m of marksOn(r)) nums.push(`<span class="mk">${esc(m)}</span>`);
     nums.push(...shockHTML(r));
     // every status, the ones the row's strip had no room for too; a click removes it, as on the row
-    for (const x of Fight.statusesOf(r)) nums.push(`<button type="button" class="st" data-fun="${esc(`${r.id}|${statusKey(x)}`)}" title="Remove ${esc(x)}">${esc(x)} ✕</button>`);
+    for (const x of Fight.statusesOf(r)) nums.push(`<button type="button" class="st" data-fun="${esc(`${r.id}|${statusKey(x)}`)}" title="Remove ${esc(x)}">${iconBefore(x)}${esc(x)} ✕</button>`);
     const ctr = counters(r, true);
     nums.push(sameHTML(f, r));
     // Three direct buttons, never a cycle: foe to neutral by one click must not pass through ally (an ally that
@@ -804,7 +840,7 @@
       // D&D says when a row with numbers has no block; CoC and GURPS do not: a row with HP is complete (D3d)
       else if (!nonum && (w.noBlock ?? FM.DND_NO_BLOCK)) body += `<p class="warn">${esc(w.noBlock ?? FM.DND_NO_BLOCK)}</p>`;
     }
-    return `${open}${head(r.gmName)}<div class="nums">${nums.join('')}</div>${ctr ? `<div class="nums ctr">${ctr}</div>` : ''}${boxesHTML(r)}${panelManoeuvreHTML(r)}${panelDefencesHTML(r)}${hitChipsHTML(r)}${trackHTML(r)}${body}</div>`;
+    return `${open}${head(r.gmName)}<div class="nums">${nums.join('')}</div>${ctr ? `<div class="nums ctr">${ctr}</div>` : ''}${boxesHTML(r)}${weaponsHTML(r)}${panelManoeuvreHTML(r)}${panelDefencesHTML(r)}${hitChipsHTML(r)}${panelDmgHTML(f, r)}${trackHTML(r)}${body}</div>`;
   }
   // Same for all (Task 23, D3): its number is how many of the group will take something (FM.sameForAllCount, field by
   // field); disabled, with its reason written beside it, while this row has nothing to copy or no copy can take it.
@@ -1532,6 +1568,8 @@
       ...(typeof m.impales === 'boolean' ? { impales: m.impales } : {}), choices };
     delete ui.pending[m.on];
     delete ui.refused[m.on];
+    // the panel's own amount too: left, it would come back after the exchange and apply again (PRENTICE #916 review 2)
+    if (ui.pe[m.on]) ui.pe[m.on].amount = '';
     if (ui.dmgMine === key) ui.dmgFocus = m.on;
     ui.dmgMine = null;
   }
@@ -1595,7 +1633,7 @@
       t.value = '';
       markPending(t);
       F({ type: 'hp', row: id, entry, by, exchange: g.n });
-      RP.focusTo(attr('data-fhp', id));
+      RP.focusTo(boxSel(id));
       return true;
     }
     const A = by ? rowById(by) : null;
@@ -1612,7 +1650,7 @@
   function dmgExtreme(id) {
     const g = ui.dmg;
     const f = state().fight;
-    const t = document.querySelector(attr('data-fhp', id));
+    const t = boxFor(id);
     if (!f || !g || g.on !== id || !g.offer || g.rolling || g.stale || !t) return;
     const entry = t.value.trim();
     const e = FM.parseEntry(entry, FM.rulesOf(f));
@@ -1635,9 +1673,9 @@
     markPending(t);
     if (g) g.rolling = true;
     const back = () => {
-      if (g && ui.dmg === g) { g.rolling = false; g.entry = x.entry; } else ui.pending[id] = x.entry;
+      if (g && ui.dmg === g) { g.rolling = false; g.entry = x.entry; } else putBack(id, x.entry);
       RP.render();
-      RP.focusTo(attr('data-fhp', id));
+      RP.focusTo(boxSel(id));
     };
     roll(x.asks).then((res) => {
       const now = state().fight;
@@ -1664,7 +1702,7 @@
       // before the dispatch, for the reason cocEnter gives: its redraw runs syncDmg, and the exchange was checked just above
       if (g) { g.rolling = false; g.sent = true; }
       F({ type: 'hp', row: id, entry: x.entry, by: x.by, mode: x.mode, roll: res[0], ...(g ? { exchange: g.n } : {}), ...(x.extreme ? { extreme: true, ...(res[1] ? { extra: res[1] } : {}) } : {}) });
-      RP.focusTo(attr('data-fhp', id));
+      RP.focusTo(boxSel(id));
     }, (err) => { rollFailed(err); back(); });
   }
 
@@ -1840,8 +1878,7 @@
     const to = el && (el.querySelector('button.roll:not([disabled]), button.pass:not([disabled])') || el.querySelector('button.offer') || el.querySelector('[data-fcbtn]'));
     if (to) { RP.focusTo(attr('data-fcbtn', to.dataset.fcbtn)); return; }
     // the card settled and went: the row's entry box, else the panel's first box, else its first button; never the page
-    const box = document.querySelector(attr('data-fhp', rowId));
-    if (box) { RP.focusTo(attr('data-fhp', rowId)); return; }
+    if (document.querySelector(boxSel(rowId))) { RP.focusTo(boxSel(rowId)); return; }
     const next = document.querySelector('#acting .pbox, #acting button:not([disabled])');
     const a = next && Array.from(next.attributes).find((x) => x.name.startsWith('data-f'));
     if (a) RP.focusTo(attr(a.name, a.value));
@@ -1876,7 +1913,7 @@
   // entry only (the box empties after it): the list shows Torso whenever the words name no place.
   function hitChipsHTML(r) {
     const w = wounding();
-    if (!w || !toggles().hitChips || !r.in || !isNum(r.hp)) return '';
+    if (!rowBox() || !w || !toggles().hitChips || !r.in || !isNum(r.hp)) return '';
     const last = ui.lastHit[r.id] || {};
     const now = boxHit(r.id);
     const chip = (kind, v, on) => `<button type="button" class="hchip" data-fh${kind}="${esc(`${r.id}|${v}`)}" aria-pressed="${on}">${esc(v)}</button>`;
@@ -1886,7 +1923,9 @@
       const o = locationOption(w, k, now.type);
       return `<option value="${esc(k)}"${k === at ? ' selected' : ''}${o.disabled ? ' disabled' : ''}>${esc(o.label)}</option>`;
     });
-    return `<div class="hitchips" data-fhits="${esc(r.id)}"><div class="hrow" role="group" aria-label="Damage type">${types.join('')}</div>`
+    const f = state().fight;
+    const fill = f ? weaponFillHTML(f, r) : '';
+    return `<div class="hitchips" data-fhits="${esc(r.id)}">${fill}<div class="hrow" role="group" aria-label="Damage type">${types.join('')}</div>`
       + `<label class="hloc"><span class="lab">Hit location</span><select data-fhlocsel="${esc(r.id)}" aria-label="Hit location for ${esc(r.gmName)}">${opts.join('')}</select></label></div>`;
   }
   const locationOrder = (w) => w.locationOrder || Object.keys(w.locations);
@@ -1946,6 +1985,407 @@
     if (!box) return;
     setHitWords(box, 'location', v);
   }
+  // ---- the acting panel's Damage / healing controls (#916) ----
+  // The panel holds them for the row it shows, or for the row an exchange's damage is owed to (CoC): an amount (a number,
+  // or dice where the system rolls them), the pool it goes to where the row has more than HP (a caster's FP for a spell),
+  // GURPS's damage type and hit location, ½ and Res, then Apply damage, Heal (and D&D's temp HP), with a line saying what
+  // Apply will do. They build the entry the row's box would take (FM.panelEntry) and send it the box's own way, through
+  // `panelBox`, an object with the box's value, dataset and select: enterBox, cocEnter, dmgExtreme and sendDamage never
+  // know which they were given.
+  // The selector of the box a row's entry is typed in: its row box, or the panel's amount box.
+  const boxSel = (id) => attr(rowBox() ? 'data-fhp' : 'data-fpamt', id);
+  // The box itself: the row's input, or the panel's stand-in (always, so a roll that comes back finds it).
+  const boxFor = (id) => (rowBox() ? document.querySelector(attr('data-fhp', id)) : panelBox(id, 'damage'));
+  const blankParts = () => ({ amount: '', pool: 'hp', type: null, location: null, side: null });
+  const peOf = (id) => { if (!ui.pe[id]) ui.pe[id] = blankParts(); return ui.pe[id]; };
+  const fightRules = () => { const f = state().fight; return f ? FM.rulesOf(f) : (rules().fight || rules()); };
+  // the exchange's damage owed to this row (CoC), whose words the amount box holds while it is open
+  const owedTo = (id) => { const f = state().fight; return Boolean(f && ui.dmg && ui.dmg.on === id && ui.dmg.fight === f.id); };
+  const amountOf = (id) => (owedTo(id) ? ui.dmg.entry || '' : peOf(id).amount);
+  // `kind`: what the entry is for, 'damage' (Apply, Enter), 'heal' or 'temp'
+  function panelBox(id, kind) {
+    const field = () => document.querySelector(`#acting ${attr('data-fpamt', id)}`);
+    return {
+      panel: true,
+      dataset: { fhp: id },
+      get value() {
+        if (kind === 'damage' && owedTo(id)) return ui.dmg.entry || '';
+        return FM.panelEntry({ ...peOf(id), amount: amountOf(id), kind }, fightRules());
+      },
+      // emptied once the entry is sent; an entry put back (a roll that failed) is read back into the controls
+      set value(v) {
+        if (owedTo(id)) ui.dmg.entry = v;
+        else ui.pe[id] = v ? { ...blankParts(), ...FM.panelParts(v, fightRules()) } : blankParts();
+        // the controls show it at once (a roll still out redraws nothing until it is back)
+        const el = field();
+        if (el) el.value = amountOf(id);
+        syncPanelLists(id);
+      },
+      select() { const el = field(); if (el) { el.focus(); el.select(); } },
+      setCustomValidity(m) { const el = field(); if (el) el.setCustomValidity(m); },
+      reportValidity() { const el = field(); if (el) el.reportValidity(); },
+      classList: { toggle() {}, remove() {} },
+      removeAttribute() {},
+    };
+  }
+  // An entry that could not go (its roll failed) back where the GM typed it.
+  function putBack(id, entry) {
+    if (rowBox()) ui.pending[id] = entry; else panelBox(id, 'damage').value = entry;
+  }
+  // Why a row cannot take an entry into a pool it has no figure in (e-3 with no Energy Reserve), else ''.
+  function poolRefusal(row, e) {
+    const pool = e.pool !== 'hp' && e.pool !== 'temp' ? FM.poolOf(fightRules(), e.pool) : null;
+    if (!pool || !row || isNum(row[pool.key])) return '';
+    const own = { er: words().noReserve, fp: words().noFp }[pool.key];
+    return own || `No ${pool.label || pool.key} on this row`;
+  }
+  // The pools a row's controls offer: HP, then each pool with an entry letter the row holds a figure in.
+  function poolChoices(r) {
+    const out = [{ key: 'hp', label: words().hp || 'HP' }];
+    for (const p of FM.poolsOf(fightRules())) if (p.prefix && isNum(r[p.key])) out.push({ key: p.key, label: p.key === 'fp' && r.caster ? `${p.label} (spell cost)` : p.label });
+    return out;
+  }
+  // What Apply damage will do: { text, bad }. The reducer itself runs the entry on a copy of the state (RS.reduce never
+  // changes the state it is given), so the line says what the row's box would do with the same words.
+  function panelPreview(id) {
+    const f = state().fight;
+    const row = rowById(id);
+    if (!f || !row) return { text: '' };
+    const entry = panelBox(id, 'damage').value.trim();
+    if (!entry) return { text: '' };
+    if (ui.refused[id] && ui.refused[id].words.trim() === entry) return { text: ui.refused[id].why, bad: true };
+    const fr = FM.rulesOf(f);
+    const e = FM.parseEntry(entry, fr);
+    if (!e) return { text: (wounding() && cannotHit(entry)) || words().entryInvalid || INVALID, bad: true };
+    const no = poolRefusal(row, e);
+    if (no) return { text: no, bad: true };
+    const g = owedTo(id) ? ui.dmg : null;
+    const hpWord = words().hp || 'HP';
+    if (cocRules() && e.pool === 'hp' && e.kind === 'damage' && e.dice) {
+      const by = g ? g.by : coldAttacker(f, id);
+      const A = by ? rowById(by) : null;
+      const spec = CMath.damageRoll(e, A, g ? g.mode : 'full');
+      const why = dmgRefusal(spec, A);
+      if (why) return { text: why, bad: true };
+      return { text: `Rolls ${spec.notation}, then takes it from ${hpWord} ${row.hp}` };
+    }
+    if (e.dice) {
+      const w = wounding();
+      const loc = e.hit && w ? w.locations[e.hit.location] || {} : null;
+      const place = loc ? [e.hit.side, String(loc.name || e.hit.location).toLowerCase()].filter(Boolean).join(' ') : '';
+      return { text: `Rolls ${e.dice}${e.hit ? `, ${e.hit.type} to the ${place}` : ', raw injury'}, then takes it from ${hpWord} ${row.hp}` };
+    }
+    const a = { type: 'hp', fight: f.id, row: id, entry, ...(g && cocRules() ? { by: g.by, exchange: g.n } : {}) };
+    const after = RS.reduce(state(), a, new Date().toISOString());
+    const now = after.fight && after.fight.rows.find((x) => x.id === id);
+    return { text: FM.entryPreview(row, now, e, fr, hpWord) };
+  }
+  // The preview line redrawn in place as the amount is typed (no redraw: the cursor stays in the box).
+  function syncPanel(id) {
+    const el = document.querySelector(`#acting ${attr('data-fppre', id)}`);
+    if (!el) return;
+    const p = panelPreview(id);
+    el.textContent = p.text || 'Type an amount, then Apply damage or Heal';
+    el.classList.toggle('bad', Boolean(p.bad));
+    el.classList.toggle('muted', !p.text);
+  }
+  // GURPS's lists as the controls stand: each place labelled for the type (one it cannot hit turned off), the place list
+  // off with no type (raw injury has none), the side shown for a place that has one; then the preview.
+  function syncPanelLists(id) {
+    const W = wounding();
+    const p = peOf(id);
+    const type = document.querySelector(`#acting ${attr('data-fptype', id)}`);
+    if (type && type.value !== (p.type || '')) type.value = p.type || '';
+    const loc = document.querySelector(`#acting ${attr('data-fploc', id)}`);
+    if (W && loc) {
+      for (const o of Array.from(loc.options)) {
+        const opt = locationOption(W, o.value, p.type);
+        if (o.textContent !== opt.label) o.textContent = opt.label;
+        if (o.disabled !== opt.disabled) o.disabled = opt.disabled;
+      }
+      loc.disabled = !p.type;
+      if (p.type) loc.removeAttribute('title'); else loc.title = 'Pick a damage type first: raw injury has no location';
+      const at = p.location || 'torso';
+      if (loc.value !== at) loc.value = at;
+      const side = document.querySelector(`#acting ${attr('data-fpside', id)}`);
+      const box = side && side.closest('.pside');
+      if (box) box.hidden = !(p.type && W.locations[at] && W.locations[at].sided);
+      if (side && side.value !== (p.side || '')) side.value = p.side || '';
+    }
+    syncPanel(id);
+  }
+  // a resisted row's box says so on hover, and its tinted border says so at a glance (#842: Res left the row)
+  const RES_TIP = 'Resisted: every hit halved (the panel turns it off)';
+  function panelDmgHTML(f, r) {
+    const rowLine = `<label class="rowbox" title="The vault's setting (vault.run_sheet.row_damage_box): every window shows it"><input type="checkbox" data-frowbox="1"${rowBox() ? ' checked' : ''}> Type-in damage box on each row</label>`;
+    // with the row's box on, the amount is typed on the row; Resisted, a standing state, is set here (#842: it left the row)
+    if (rowBox()) {
+      if (r.kind === 'lair') return '';
+      const res = toggles().resisted && r.in && isNum(r.hp) ? `<button type="button" class="tg ${r.resisted ? 'on' : ''}" data-fres="${esc(r.id)}" aria-pressed="${!!r.resisted}" title="Resisted: every hit halved until turned off">Res</button>` : '';
+      return `<div class="pdmg pset">${res ? `<div class="prow">${rowLine}${res}</div>` : rowLine}</div>`;
+    }
+    // the row an exchange's damage is owed to (CoC), else the one the panel shows
+    const owed = ui.dmg && ui.dmg.fight === f.id ? viewRow(ui.dmg.on) : null;
+    const t = owed || r;
+    if (t.kind === 'lair' || !t.in || !isNum(t.hp)) return r.kind === 'lair' ? '' : `<div class="pdmg pset">${rowLine}</div>`;
+    const id = t.id;
+    const name = t.gmName || t.name;
+    const p = peOf(id);
+    const tg = toggles();
+    const W = wounding();
+    const C = cocRules();
+    const pools = poolChoices(t);
+    if (!pools.some((x) => x.key === p.pool)) p.pool = 'hp';
+    const poolLabel = (pools.find((x) => x.key === p.pool) || pools[0]).label.replace(/ \(spell cost\)$/, '');
+    const owes = owedTo(id);
+    // an exchange's damage owed (CoC) is HP damage whatever pool was picked before: no pool list, the HP words (#937 review)
+    const hp = owes || p.pool === 'hp';
+    const ph = owes ? DMG_PLACEHOLDER : W ? '12 or 2d+1' : C ? '7 or 1D6' : '12';
+    let h = `<div class="pdmg" role="group" aria-label="${esc(`Damage or healing for ${name}`)}" data-fpdmg="${esc(id)}">`;
+    h += `<div class="prow"><span class="lab">${esc(owed && owed.id !== r.id ? `Damage to ${name}:` : 'Damage / healing:')}</span>`;
+    h += `<input class="pamt" data-fpamt="${esc(id)}" data-fpown="${owes ? 'owed' : 'panel'}" value="${esc(amountOf(id))}" placeholder="${esc(ph)}" inputmode="${W || C ? 'text' : 'numeric'}" autocomplete="off" aria-label="${esc(`Amount for ${name}`)}" title="${esc(owes ? DMG_HINT : W ? 'A number; for damage, also the dice to roll (2d+1)' : C ? 'A number; for damage, also the dice to roll (1D6+1, 1D8+DB)' : 'A number')}">`;
+    if (pools.length > 1 && !owes) {
+      h += `<label class="psel"><span class="lab">from</span><select data-fppool="${esc(id)}" aria-label="${esc(`What it comes from, for ${name}`)}">${pools.map((x) => `<option value="${esc(x.key)}"${x.key === p.pool ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>`;
+    }
+    if (tg.half && hp) h += `<button type="button" class="tg ${t.half ? 'on' : ''}" data-fhalf="${esc(id)}" aria-pressed="${!!t.half}" title="Half: the next hit only (a save)">½</button>`;
+    if (tg.resisted && hp) h += `<button type="button" class="tg ${t.resisted ? 'on' : ''}" data-fres="${esc(id)}" aria-pressed="${!!t.resisted}" title="Resisted: every hit halved until turned off">Res</button>`;
+    h += '</div>';
+    if (hp && !owes) h += weaponFillHTML(f, t);
+    if (W && hp && !owes) {
+      const last = ui.lastHit[id] || {};
+      const types = FM.chipOrder(W.typeChips || Object.keys(W.types), last.type);
+      const at = p.location && W.locations[p.location] ? p.location : 'torso';
+      const locs = locationOrder(W).map((k) => {
+        const o = locationOption(W, k, p.type);
+        return `<option value="${esc(k)}"${k === at ? ' selected' : ''}${o.disabled ? ' disabled' : ''}>${esc(o.label)}</option>`;
+      });
+      h += `<div class="prow"><label class="psel"><span class="lab">Type</span><select data-fptype="${esc(id)}" aria-label="${esc(`Damage type for ${name}`)}">`
+        + `<option value=""${p.type ? '' : ' selected'}>none (raw injury)</option>${types.map((k) => `<option value="${esc(k)}"${k === p.type ? ' selected' : ''}>${esc(k)}</option>`).join('')}</select></label>`
+        + `<label class="psel"><span class="lab">Location</span><select data-fploc="${esc(id)}" aria-label="${esc(`Hit location for ${name}`)}"${p.type ? '' : ' disabled title="Pick a damage type first: raw injury has no location"'}>${locs.join('')}</select></label>`;
+      // the side, for a place that has one (an arm, a leg); drawn always, shown for such a place (syncPanelLists)
+      const sided = Boolean(p.type && W.locations[at] && W.locations[at].sided);
+      h += `<label class="psel pside"${sided ? '' : ' hidden'}><span class="lab">Side</span><select data-fpside="${esc(id)}" aria-label="${esc(`Side for ${name}`)}"><option value="">either</option>${(W.sides || []).map((x) => `<option value="${esc(x)}"${x === p.side ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label>`;
+      h += '</div>';
+    }
+    // the exchange's line (CoC): whose damage and their DB, the DB setting, the range choices, impaling and Extreme
+    if (owes) h += `<div class="prow">${dmgLine2(id)}</div>`;
+    h += `<div class="prow"><button type="button" class="primary" data-fpapply="${esc(id)}">${esc(hp ? 'Apply damage' : `Lose ${poolLabel}`)}</button>`
+      // no Heal while an exchange's damage is owed: it would heal the owed total (PRENTICE #916 review 3)
+      + (owes ? '' : `<button type="button" data-fpheal="${esc(id)}">${esc(hp ? 'Heal' : `Regain ${poolLabel}`)}</button>`)
+      + (tg.temp && hp && !owes ? `<button type="button" data-fptemp="${esc(id)}" title="Set its temporary HP to the amount">Set temp ${esc(words().hp || 'HP')}</button>` : '')
+      + '</div>';
+    const pre = panelPreview(id);
+    h += `<p class="ppre${pre.bad ? ' bad' : ''}${pre.text ? '' : ' muted'}" data-fppre="${esc(id)}" role="status">${esc(pre.text || 'Type an amount, then Apply damage or Heal')}</p>`;
+    return `${h}${rowLine}</div>`;
+  }
+  // Apply damage (Enter in the amount box), Heal or Set temp: the entry the controls build, sent the row box's way.
+  function applyPanel(id, kind) {
+    const t = panelBox(id, kind);
+    if (!t.value.trim()) { RP.focusTo(attr('data-fpamt', id)); return; }
+    enterBox(t);
+    if (document.querySelector(attr('data-fpamt', id))) RP.focusTo(attr('data-fpamt', id));
+  }
+  // The setting turned on or off (here or in another window): an entry typed and not applied moves to where the GM can
+  // now see and apply it, the row's box or the panel, never hidden (#937 review). An exchange's owed damage stays its own.
+  function carryEntries(on) {
+    const r = fightRules();
+    if (on) {
+      for (const [id, p] of Object.entries(ui.pe)) {
+        if (!String(p.amount || '').trim() || ui.pending[id]) continue;
+        ui.pending[id] = FM.panelEntry({ ...p, kind: 'damage' }, r);
+      }
+      ui.pe = {};
+    } else {
+      for (const [id, v] of Object.entries(ui.pending)) {
+        if (!String(v || '').trim()) continue;
+        ui.pe[id] = { ...blankParts(), ...FM.panelParts(v, r) };
+      }
+      ui.pending = {};
+    }
+  }
+  // The vault's setting, turned on or off here: every window redraws when the server says so.
+  async function setRowBox(on) {
+    try {
+      const out = await postJson('/api/settings/row-damage-box', { on });
+      const m = model();
+      const now = Boolean(out && out.on);
+      if (m && Boolean(m.rowDamageBox) !== now) carryEntries(now);
+      if (m) m.rowDamageBox = now;
+      if (out && out.note) RP.note(String(out.note), { id: `rowbox:${out.note}` });
+    } catch (e) {
+      RP.note(`The damage box setting could not be saved to the vault: ${e.message}`, { kind: 'bad', id: `rowbox:${e.message}` });
+    }
+    RP.render();
+    RP.focusTo('[data-frowbox]');
+  }
+  // ---- a foe's melee and ranged attack (GURPS, #917) ----
+  // The Attacks fold in a foe's or an ally's panel: a Melee and a Ranged line, each a weapon, its to-hit (a whole number,
+  // as the To-hit dialog's level) and its damage as written (`sw+1 cut`), with the dice the row's ST gives for swing and
+  // thrust; and a search of the GURPS weapon list (weapons.js reads the skills' own file) whose pick fills the line of
+  // its kind: its name, skill and damage, and the to-hit when the foe's stat block gives its skill's level. Folded until
+  // the GM opens it, its summary saying what is set; nothing is asked for and nothing waits on it. What is set is used:
+  // the To-hit dialog opens on it, and the damage controls of whoever the row attacks offer its damage.
+  const WEAPON_KINDS = [['melee', 'Melee'], ['ranged', 'Ranged']];
+  // the running fight's own rules decide, as the reducer's do (a fight started before #917 has none of its own word)
+  const weaponsOn = () => FM.weaponsIn(fightRules());
+  // the damage a weapon does as the controls take it ({ amount, type } or { why }), the row's ST for swing and thrust
+  const weaponHit = (r, w) => (GMath && typeof GMath.weaponEntry === 'function' && w && w.dmg ? GMath.weaponEntry(w.dmg, r.st, wounding(), w) : { why: 'no damage set' });
+  const hitText = (e) => (e && e.amount ? `${e.amount}${e.type ? ` ${e.type}` : ''}` : '');
+  // one attack in a few words: `Shortsword 13, sw cut (2d-1 cut)`
+  function weaponWords(r, w) {
+    const e = weaponHit(r, w);
+    const dice = hitText(e);
+    const dmg = w.dmg ? `${w.dmg}${dice && dice !== w.dmg ? ` (${dice})` : ''}` : '';
+    return [[w.name, isNum(w.level) ? w.level : ''].filter((x) => x !== '').join(' '), dmg].filter(Boolean).join(', ');
+  }
+  function weaponsHTML(r) {
+    if (!weaponsOn() || r.kind === 'pc' || r.kind === 'lair') return '';
+    const own = r.weapons || {};
+    const set = WEAPON_KINDS.filter(([k]) => own[k]).map(([k, label]) => `${label} ${weaponWords(r, own[k])}`);
+    const open = Boolean(ui.weapOpen[r.id]);
+    let h = `<details class="fold pweap" data-fweapons="${esc(r.id)}"${open ? ' open' : ''}><summary>Attacks${set.length ? `: <span class="wsum">${esc(set.join(' · '))}</span>` : ''}</summary>`;
+    if (!open) return `${h}</details>`;
+    // drawn open for a row whose levels are not read yet (its fold left open from an earlier turn): read them now
+    if (!ui.weaponList || (r.note && !ui.weaponLevels[r.note])) setTimeout(() => loadWeapons(r), 0);
+    for (const [k, label] of WEAPON_KINDS) {
+      const w = own[k] || {};
+      const key = `${r.id}|${k}`;
+      const e = w.dmg ? weaponHit(r, w) : null;
+      const dice = hitText(e);
+      h += `<div class="wline" role="group" aria-label="${esc(`${label} attack for ${r.gmName}`)}"><span class="lab">${label}</span>`
+        + `<input class="wname" data-fwn="${esc(key)}" value="${esc(w.name || '')}" placeholder="Weapon" maxlength="60" autocomplete="off" aria-label="${esc(`${label} weapon for ${r.gmName}`)}"${w.skill ? ` title="${esc(`Skill: ${w.skill}`)}"` : ''}>`
+        + `<label class="psel"><span class="lab">To-hit</span><input class="wlvl" data-fwl="${esc(key)}" value="${esc(isNum(w.level) ? String(w.level) : '')}" inputmode="numeric" maxlength="2" autocomplete="off" aria-label="${esc(`${label} to-hit for ${r.gmName}`)}"></label>`
+        + `<label class="psel"><span class="lab">Damage</span><input class="wdmg" data-fwd="${esc(key)}" value="${esc(w.dmg || '')}" placeholder="sw+1 cut" maxlength="40" autocomplete="off" aria-label="${esc(`${label} damage for ${r.gmName}`)}"></label>`
+        + (dice && dice !== w.dmg ? `<span class="wdice" title="${esc(`With ST ${r.st}`)}">${esc(dice)}</span>`
+          : e && e.rated ? `<span class="wdice muted" title="${esc(e.why)}">the weapon's own ST</span>`
+            : e && e.why && /needs its ST/.test(e.why) ? '<span class="wdice muted">type its ST</span>' : '')
+        + '</div>';
+    }
+    const L = ui.weaponList;
+    const find = ui.weaponFind[r.id] || '';
+    h += `<div class="wfind"><label class="psel"><span class="lab">Find a weapon</span><input data-fwfind="${esc(r.id)}" value="${esc(find)}" placeholder="sword, bow, 9mm" autocomplete="off" aria-label="${esc(`Find a weapon for ${r.gmName}`)}"${L && L.weapons.length ? '' : ' disabled'}></label>`
+      + `<select data-fwlist="${esc(r.id)}" aria-label="${esc(`Weapons found for ${r.gmName}`)}"${L && L.weapons.length ? '' : ' disabled'}>${weaponOptions(find, ui.weaponPicked[r.id])}</select>`
+      + `<span class="note wsay">${esc(!L ? 'Reading the weapon list…' : L.why ? `${L.why}: type the weapon instead` : '')}</span></div>`;
+    return `${h}</details>`;
+  }
+  // The list's choices for the words typed: every weapon whose name, skill or damage holds each word, melee then ranged;
+  // `picked` (the last pick's place in the list) stays chosen, so the list says what was picked.
+  function weaponOptions(find, picked) {
+    const L = ui.weaponList;
+    if (!L || !L.weapons.length) return '<option value="">—</option>';
+    const words = String(find || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = L.weapons.map((w, i) => ({ w, i })).filter(({ w }) => {
+      const hay = `${w.name} ${w.skill} ${w.dmg}`.toLowerCase();
+      return words.every((x) => hay.includes(x));
+    });
+    const opt = ({ w, i }) => `<option value="${i}"${String(i) === String(picked) ? ' selected' : ''}>${esc(`${w.name} · ${w.dmg || '—'} · ${w.skill || '?'}${w.tl ? ` · TL${w.tl}` : ''}${w.page ? ` · ${w.page}` : ''}`)}</option>`;
+    const group = (kind, label) => { const g = hits.filter((x) => x.w.kind === kind); return g.length ? `<optgroup label="${label}">${g.map(opt).join('')}</optgroup>` : ''; };
+    return `<option value="">${esc(hits.length ? `${hits.length} found: pick one` : 'none found')}</option>${group('melee', 'Melee')}${group('ranged', 'Ranged')}`;
+  }
+  // A list or a note's levels that could not be read are asked for again (the fold opened once more).
+  function forgetFailedWeapons() {
+    if (ui.weaponList && ui.weaponList.failed) ui.weaponList = null;
+    for (const k of Object.keys(ui.weaponLevels)) if (ui.weaponLevels[k] && ui.weaponLevels[k].failed) delete ui.weaponLevels[k];
+  }
+  // The list read once a night, with the levels a note's stat block gives (asked again for a note not yet asked).
+  async function loadWeapons(r) {
+    const note = r && r.note;
+    if (ui.weaponList && (!note || ui.weaponLevels[note])) return;
+    const asking = note || '';
+    if (ui.weaponAsking[asking]) return;
+    ui.weaponAsking[asking] = true;
+    try {
+      const got = await RP.getJson(`/api/weapons${note ? `?note=${encodeURIComponent(note)}` : ''}`);
+      ui.weaponList = { weapons: Array.isArray(got.weapons) ? got.weapons : [], why: got.why || '' };
+      if (note) ui.weaponLevels[note] = got.levels && typeof got.levels === 'object' ? got.levels : {};
+    } catch (e) {
+      // kept as a failure, so a redraw does not ask again at once; opening the Attacks fold again asks again
+      ui.weaponList = { weapons: [], why: `the weapon list could not be read (${String(e.message || e).split('\n')[0]})`, failed: true };
+      if (note) ui.weaponLevels[note] = { failed: true };
+    } finally { delete ui.weaponAsking[asking]; }
+    RP.render();
+  }
+  // A line's boxes as they stand when one is left (or Enter), taken at once with the fight and the row they belong to,
+  // then sent as the row's attack (the latest entry wins): a click on another row before it goes, or a redraw, loses
+  // nothing. A to-hit that is no whole number from 1 to 99 is said on the box and not sent. The skill stays while the
+  // weapon's name is the one it came with. `el` is any of the line's boxes.
+  function weaponSnapshot(el) {
+    const key = el.dataset.fwn ?? el.dataset.fwl ?? el.dataset.fwd;
+    const line = el.closest('.wline');
+    const f = state().fight;
+    if (!key || !line || !f) return null;
+    const [id, which] = split(key);
+    const box = (a) => line.querySelector(`[${a}]`);
+    const name = box('data-fwn');
+    const lvl = box('data-fwl');
+    const dmg = box('data-fwd');
+    if (!name || !lvl || !dmg) return null;
+    const lv = lvl.value.trim();
+    if (lv && !(/^\d{1,2}$/.test(lv) && Number(lv) >= 1)) { lvl.setCustomValidity('A whole number from 1 to 99'); if (lvl.isConnected) lvl.reportValidity(); return null; }
+    lvl.setCustomValidity('');
+    return { fight: f.id, id, which, name: name.value, level: lv ? Number(lv) : null, dmg: dmg.value };
+  }
+  function sendWeapon(snap) {
+    const f = state().fight;
+    if (!snap || !f || f.id !== snap.fight) return;
+    const r = rowById(snap.id);
+    if (!r) return;
+    const was = (r.weapons || {})[snap.which] || {};
+    const weapon = { name: snap.name, skill: snap.name.trim() === (was.name || '') ? was.skill || '' : '', level: snap.level, dmg: snap.dmg };
+    if (weapon.name.trim() === (was.name || '') && weapon.level === (isNum(was.level) ? was.level : null) && weapon.dmg.trim() === (was.dmg || '')) return;
+    RP.dispatch({ fight: snap.fight, type: 'setWeapon', row: snap.id, which: snap.which, weapon });
+  }
+  const commitWeapon = (el) => sendWeapon(weaponSnapshot(el));
+  // A weapon picked from the list: the line of its kind takes its name, skill and damage, and the level the foe's stat
+  // block gives for that skill (else the line's to-hit is left for the GM).
+  function pickWeapon(id, i) {
+    const r = rowById(id);
+    const L = ui.weaponList;
+    const w = L && L.weapons[Number(i)];
+    if (!r || !w) return;
+    const levels = (r.note && ui.weaponLevels[r.note]) || {};
+    const bySkill = levels.skill || {};
+    const byName = levels.weapon || {};
+    const level = isNum(bySkill[w.skill]) ? bySkill[w.skill] : isNum(byName[w.name]) ? byName[w.name] : null;
+    ui.weaponPicked[id] = String(i);
+    F({ type: 'setWeapon', row: id, which: w.kind, weapon: { name: w.name, skill: w.skill, level, dmg: w.dmg } });
+    RP.focusTo(attr(level === null ? 'data-fwl' : 'data-fwlist', level === null ? `${id}|${w.kind}` : id));
+  }
+  // The damage controls' offer (#917): the acting row's attacks, for whoever it hits. `t` is the row taking it; the
+  // attacker is the row whose turn it is, a foe or an ally with an attack set. Each attack's button fills the amount and
+  // type; one whose damage the controls cannot take says why and is off.
+  function weaponFillHTML(f, t) {
+    if (!weaponsOn() || !f.started || !f.turn || f.turn === t.id) return '';
+    const A = viewRow(f.turn);
+    if (!A || A.kind === 'pc' || A.kind === 'lair' || !A.weapons) return '';
+    const btns = WEAPON_KINDS.filter(([k]) => A.weapons[k] && A.weapons[k].dmg).map(([k, label]) => {
+      const w = A.weapons[k];
+      const e = weaponHit(A, w);
+      const what = `${w.name || label}${e.amount ? ` ${hitText(e)}` : ''}`;
+      return `<button type="button" class="tg wfill" data-fpwfill="${esc(`${t.id}|${A.id}|${k}`)}"${e.amount ? '' : ' disabled'} title="${esc(e.amount ? `${label}: fill the damage with ${what}` : e.why)}">${esc(what)}</button>`;
+    });
+    return btns.length ? `<div class="prow wfrom"><span class="lab">${esc(`${first(A.gmName)}'s:`)}</span>${btns.join('')}</div>` : '';
+  }
+  // An attack's damage put in the controls (or the row's box, with the setting on): the amount and type, nothing applied.
+  function fillWeapon(key) {
+    const [id, by, which] = key.split('|');
+    const A = viewRow(by);
+    const w = A && A.weapons && A.weapons[which];
+    const e = w ? weaponHit(A, w) : null;
+    if (!e || !e.amount) return;
+    if (rowBox()) {
+      const box = document.querySelector(attr('data-fhp', id));
+      if (!box) return;
+      box.value = hitText(e);
+      markPending(box);
+      RP.focusTo(attr('data-fhp', id));
+      return;
+    }
+    const p = peOf(id);
+    ui.pe[id] = { ...p, amount: e.amount, pool: 'hp', type: e.type, ...(e.type ? {} : { location: null, side: null }) };
+    RP.render();
+    RP.focusTo(attr('data-fpamt', id));
+  }
   // The panel's boxes (rules.panelBoxes, in Tab order), each a typed figure for setStat; a worked-out one keeps its tag.
   function boxesHTML(r) {
     const list = panelBoxes();
@@ -1998,22 +2438,21 @@
       + `<button type="button" id="fArea" class="${ui.area ? 'on' : ''}" aria-pressed="${ui.area}" title="Tick several rows, type the damage once">Area</button>`
       + toHitButton('fToHit', shown && shown.kind !== 'lair' ? shown.id : '')
       + '<button type="button" id="fPause" title="Play the beat on (a bargain, a parley); every number is kept">Pause</button>'
-      + `${RP.armBtn('fightEnd', 'End fight', 'id="fEnd"', 'End the fight: two clicks. Every status is kept')}`
-      + `${RP.layout.pv ? '' : '<button type="button" id="fPvShow" title="Bring the players\' screen preview back">Players\' screen ▸</button>'}</div>`;
+      + `${RP.armBtn('fightEnd', 'End fight', 'id="fEnd"', 'End the fight: two clicks. Every status is kept')}</div>`;
     const missing = ui.ask === f.id && !f.started ? missingInit(view) : [];
     if (missing.length) h += `<div class="fask">No initiative yet for ${esc(missing.map((r) => r.gmName).join(', '))}. Start anyway? <button type="button" id="fStartAnyway" class="primary">Start anyway</button> <button type="button" id="fAskNo">Not yet</button></div>`;
     // every group holding a ticked PC is in (proof M2); Add offers only the rest
     const inFight = FM.fightGroupKeys(f, RP.groups());
     // a group nobody stands in any more (its people joined another) goes once someone is in (PRENTICE's review 2)
     const someone = inFight.filter((g) => groupWho(g));
-    // a night with no Plan (Task 8, P7): a place nobody stands at yet reads as the place alone, never "— · <place>", and a
-    // group holding every PC is "the crew"
+    // a place nobody stands at yet reads as the place alone, never "— · <place>" (Task 8, P7; on a Plan night too, cold
+    // drive D7), and on a night with no Plan a group holding every PC is "the crew"
     const rec = Boolean(model().record);
-    const chip = (g) => (rec && !groupWho(g) ? esc(RP.groupLabel(g, d)) : `${esc(groupWho(g) || '—')} · ${esc(RP.groupLabel(g, d))}`);
+    const chip = (g) => (!groupWho(g) ? esc(RP.groupLabel(g, d)) : `${esc(groupWho(g))} · ${planned(g) ? 'planned for ' : ''}${esc(RP.groupLabel(g, d))}`);
     const addWho = (k) => (rec && groupPcs(k).length && groupPcs(k).length === (model().pcs || []).length ? 'the crew' : groupWho(k));
     h += `<div class="fin"><span class="muted">In this fight:</span> ${(someone.length ? someone : inFight).map((g) => `<span class="gchip">${chip(g)}</span>`).join(' ')}</div>`;
     const others = RP.groups().filter((g) => !inFight.includes(g.key));
-    h += `<div class="fadd"><span class="muted">Add:</span> ${others.map((g) => `<button type="button" data-faddgroup="${esc(g.key)}">+ ${esc(addWho(g.key))} at ${esc(RP.groupLabel(g.key, d))}</button>`).join(' ')}`
+    h += `<div class="fadd"><span class="muted">Add:</span> ${others.map((g) => `<button type="button" data-faddgroup="${esc(g.key)}">+ ${esc(addWho(g.key))} ${atWord(g.key)} ${esc(RP.groupLabel(g.key, d))}</button>`).join(' ')}`
       + contingencyAdds(f, d)
       + `<span class="addname"><input id="fAddName" value="${esc(ui.addText)}" placeholder="anyone, by name" autocomplete="off" aria-label="Add anyone in the cast to the fight"><span class="fhits" id="fHits">${hitsHTML()}</span></span>`
       + `<input id="fAddCount" inputmode="numeric" autocomplete="off" maxlength="2" value="${esc(ui.addCount)}" aria-label="How many"><button type="button" id="fAddGo" title="${esc(addLabel())}">${esc(addLabel())}</button>`
@@ -2030,6 +2469,8 @@
         + `<button type="button" id="fAreaGo" class="primary" ${n ? '' : 'disabled'}>Apply</button><button type="button" id="fAreaDone">Done</button></div>`;
     }
     h += `</div><ol class="to" data-keepscroll="order">${view.rows.map((r) => rowHTML(r, f, view)).join('')}</ol></div>`;
+    // the divider between the order and the panel under it (Ant, Session 17): drag it to share the height; the page keeps it
+    h += '<div class="fsplit" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="Share the height between the order and the panel under it" title="Drag to give the order or the panel more height; double-click: back to the default"></div>';
     h += `${actingHTML(d)}</div>`;
     return h;
   }
@@ -2069,6 +2510,14 @@
   // a PC's spells fold stays as the GM left it through redraws
   document.addEventListener('toggle', (ev) => {
     const el = ev.target;
+    // a foe's Attacks fold (#917): drawn whole once opened, the weapon list read the first time
+    if (el instanceof HTMLDetailsElement && el.dataset.fweapons !== undefined) {
+      const id = el.dataset.fweapons;
+      if (Boolean(ui.weapOpen[id]) === el.open) return;
+      if (el.open) ui.weapOpen[id] = true; else delete ui.weapOpen[id];
+      if (el.open) { forgetFailedWeapons(); RP.render(); loadWeapons(viewRow(id)); }
+      return;
+    }
     if (el instanceof HTMLDetailsElement && el.dataset.fspells !== undefined) {
       const was = Boolean(ui.spellsOpen[el.dataset.fspells]);
       if (el.open) ui.spellsOpen[el.dataset.fspells] = true; else delete ui.spellsOpen[el.dataset.fspells];
@@ -2203,8 +2652,9 @@
   }
 
   // ------------------------------------------------------------------ drawing: the beats column
-  function pointsHTML(b, lit) {
-    return `<ul class="pts">${(b.points || []).map((p) => {
+  // `pts` the points to list (the beat's own when not given), each marked under the beat as page-common's pointMark reads it
+  function pointsHTML(b, lit, pts) {
+    return `<ul class="pts">${(pts || b.points || []).map((p) => {
       const st = (state().points[p.key] && state().points[p.key].mark) || '';
       // the beat's own marks (audit S7): the box lands or clears, missed and overtaken a small button each
       return `<li class="${st}"><button class="ptb ${st}" data-pt="${esc(p.key)}" data-beat="${esc(b.key)}" type="button" title="${esc(RP.PT_TITLE[st])}" aria-label="${esc(RP.PT_TITLE[st])}">${PT[st]}</button><span class="pt-t">${lit.has(p.key) ? '<b class="now">NOW</b> ' : ''}${p.textHtml || esc(p.text)}</span>${RP.ptAltHTML(p, b, st)}</li>`;
@@ -2212,39 +2662,56 @@
   }
   // The row the GM last hurt or set Out (#897 d), read off the order as it changes by any route (the damage box, a card,
   // another window): a row whose HP fell, or that went Out, since the last look. Null until one has.
-  function lastHurt(f) {
-    if (!ui.hurt || ui.hurt.fight !== f.id) ui.hurt = { fight: f.id, hp: null, out: {}, last: null };
+  // A row down by the system's rule (fix wave FV, D3: "Jot: X dropped." was offered for one merely hurt): set Out, at or
+  // under 0 HP (the players' screen's "Down" too), or carrying a status that takes them out of the fight
+  // The HP part is the system's own rule, the players' "Down" (FM.isDown, Sol final review): a GURPS row at 0 HP who passed
+  // HT to stay conscious is up, and no jot is offered
+  const DOWN_STATUS = /^(?:unconscious|dying|dead|down|incapacitated|mortal wound)$/i;
+  const isDropped = (r) => Boolean(r) && (FM.isDown(r, ((model().rules || {}).players || {}).wound)
+    || (Array.isArray(r.conds) ? r.conds : []).some((c) => DOWN_STATUS.test(String(c))));
+  // The row that last went down (dropped since the last draw), while it is still in and still down.
+  function lastDropped(f) {
+    if (!ui.hurt || ui.hurt.fight !== f.id) ui.hurt = { fight: f.id, down: null, last: null };
     const h = ui.hurt;
     const rows = f.view.rows;
-    if (h.hp) {
-      for (const r of rows) {
-        const was = h.hp[r.id];
-        if ((isNum(was) && isNum(r.hp) && r.hp < was) || (r.out && !h.out[r.id])) h.last = r.id;
-      }
-    }
-    h.hp = Object.fromEntries(rows.map((r) => [r.id, r.hp]));
-    h.out = Object.fromEntries(rows.map((r) => [r.id, Boolean(r.out)]));
-    return rows.find((r) => r.id === h.last && r.in) || null;
+    if (h.down) for (const r of rows) if (isDropped(r) && !h.down[r.id]) h.last = r.id;
+    h.down = Object.fromEntries(rows.map((r) => [r.id, isDropped(r)]));
+    return rows.find((r) => r.id === h.last && r.in && isDropped(r)) || null;
   }
-  // The jot buttons (#897 d): "<name> dropped." for the row last hurt or set Out; a Plan's own words only where the
-  // Plan has them: Bargain offered on a Plan sheet, Contingency fired where the session has a contingency beat.
+  // The jot buttons (#897 d): "<name> dropped." for the row last down (never one only hurt); a Plan's own words only where
+  // the Plan has them: Bargain offered on a Plan sheet, Contingency fired where the session has a contingency beat.
   function jotsHTML(d, f) {
-    const hurt = lastHurt(f);
+    const down = lastDropped(f);
     const lines = [];
-    if (hurt) lines.push(`${hurt.gmName} dropped.`);
+    if (down) lines.push(`${down.gmName} dropped.`);
     if (!model().record) lines.push('Bargain offered.');
     if (d.beats.some((x) => x.contingency)) lines.push('Contingency fired.');
     if (!lines.length) return '';
     return `<div class="bbtns">${lines.map((t) => `<button type="button" data-fjot="${esc(t)}" title="${esc(`Writes "${t}" to the fight's notes`)}">Jot: ${esc(t)}</button>`).join('')}</div>`;
   }
+  // The hub places this fight is at that have Points to land of their own: the Stage scene it started from, and the places
+  // its panels stand for (Fight here on the run sheet has no scene). In the beat's order.
+  // page-common's: a beat of one place answers to the beat's key too (Sol review I5), the rule stage-points.js uses
+  const placesOfFight = (f, b) => window.RunSheetPageCommon.placesOfFight(f, b);
   function cutHTML(d) {
     const f = d.fight;
     const b = d.beats.find((x) => x.key === f.beat);
     const jots = jotsHTML(d, f);
-    if (!b) return `<div class="cut gone" id="fightCut"><h2>⚔ ${esc(f.title)}</h2><p class="warn">This fight's beat is no longer in the Plan</p>${jots}</div>`;
+    // a fight from a Stage scene with no beat (made at the table, or a night with no Plan) has no beat to lose: its
+    // title and jots, never "no longer in the Plan"; a scene fight whose Plan beat has left the Plan says so below
+    if (!b && f.scene && !f.beat) return `<div class="cut" id="fightCut" data-fscope="cut"><h2>⚔ ${esc(f.title)}</h2>${jots}</div>`;
+    if (!b) return `<div class="cut gone" id="fightCut" data-fscope="cut"><h2>⚔ ${esc(f.title)}</h2><p class="warn">This fight's beat is no longer in the Plan</p>${jots}</div>`;
     const lit = f.view.lit;
-    let h = `<div class="cut" id="fightCut"><h2>⚔ ${esc(b.title)} <a class="lk" data-pane="beat" title="The whole beat in this pane">full beat ↓</a></h2>`;
-    if ((b.points || []).length) h += `<h4 class="lab">Points to land</h4>${pointsHTML(b, lit)}`;
+    // `data-fscope`: a redraw puts focus back on a control here, never on its copy in the scene details (redraw.js)
+    let h = `<div class="cut" id="fightCut" data-fscope="cut"><h2>⚔ ${esc(b.title)} <a class="lk" data-pane="beat" title="The whole beat in this pane">full beat ↓</a></h2>`;
+    // the fight's hub place's own Points to land first, under its name (PRENTICE review I2: on the Stage the details are
+    // hidden while the fight runs, so these showed nowhere), then the beat's; the same marks as on the sheet
+    const placed = placesOfFight(f, b);
+    if (placed.length || (b.points || []).length) {
+      h += '<h4 class="lab">Points to land</h4>';
+      for (const sp of placed) h += `<p class="ptplace">${sp.note ? RP.link(sp.note, sp.name) : esc(sp.name)}</p>${pointsHTML(b, lit, sp.points)}`;
+      if ((b.points || []).length) h += `${placed.length ? '<p class="ptplace">Anywhere here</p>' : ''}${pointsHTML(b, lit)}`;
+    }
     if ((b.who || []).length || (b.arrivals || []).length) {
       // an unmasked person goes by the unmasked name and play-as, as on the full beat
       h += `<h4 class="lab">Who's here</h4><div class="cwho">${(b.who || []).map((w) => {
@@ -2276,39 +2743,29 @@
   }
   function afterHTML(d) {
     const a = d.afterFight;
-    return `<div class="after" id="afterFight"><div class="ah"><b>After the fight${a.title ? ` at ${esc(a.title)}` : ''}</b><span class="note">Nothing ends because the fight did: clear what the rules end.</span><button type="button" id="fAfterAll">Clear all</button></div><ul>${a.rows.map((r) => `<li><b>${esc(r.name)}</b> ${r.statuses.map((st) => `<button type="button" class="chip" data-fafter="${esc(`${r.id}|${st}`)}" title="Clear ${esc(st)}">${esc(st)} ✕</button>`).join('')}</li>`).join('')}</ul></div>`;
+    return `<div class="after" id="afterFight"><div class="ah"><b>After the fight${a.title ? ` at ${esc(a.title)}` : ''}</b><span class="note">Nothing ends because the fight did: clear what the rules end.</span><button type="button" id="fAfterAll">Clear all</button></div><ul>${a.rows.map((r) => `<li><b>${esc(r.name)}</b> ${r.statuses.map((st) => `<button type="button" class="chip" data-fafter="${esc(`${r.id}|${st}`)}" title="Clear ${esc(st)}">${iconBefore(st)}${esc(st)} ✕</button>`).join('')}</li>`).join('')}</ul></div>`;
   }
   const lastFight = () => { const fs = state().fights || []; return fs[fs.length - 1] || null; };
 
   // ------------------------------------------------------------------ the part
   const part = {
+    rowBoxChanged(on) { carryEntries(on); },
     // every focusable control the fight draws that has no id, so a redraw puts focus back on it (proof N1: a status
     // select pressed while a typed number committed lost focus to the page). Controls with an id (the Add box, the
     // count, Roll, Next, the area box…) are found by it.
     focusAttrs: ['data-fini', 'data-fhp', 'data-fmax', 'data-fac', 'data-ffpmax', 'data-fother', 'data-fstatus', 'data-ftick', 'data-fsel',
-      'data-fseen', 'data-fhalf', 'data-fahalf', 'data-fres', 'data-fout', 'data-fgun', 'data-fds', 'data-flr', 'data-fla', 'data-frch',
+      'data-fvis', 'data-fhalf', 'data-fahalf', 'data-fres', 'data-fout', 'data-fmore', 'data-fremove', 'data-fgun', 'data-fds', 'data-flr', 'data-fla', 'data-frch',
       'data-fun', 'data-fsame', 'data-fside', 'data-fundo', 'data-faddgroup', 'data-faddbeat', 'data-faddpick', 'data-faddnew', 'data-foffert', 'data-fofferc', 'data-foffergroup', 'data-fq',
-      'data-fspend', 'data-fafter', 'data-fjot', 'data-fight', 'data-fplace', 'data-fcbtn', 'data-fcardpick', 'data-fcardopen', 'data-fcardstat', 'data-fshock',
+      'data-fspend', 'data-fafter', 'data-fjot', 'data-fcbtn', 'data-fcardpick', 'data-fcardopen', 'data-fcardstat', 'data-fshock',
       'data-fshockset', 'data-fdef', 'data-fpdef', 'data-fretreat', 'data-fman', 'data-fmand', 'data-fmanrow',
       'data-fmelee', 'data-fmdice', 'data-fmdopen', 'data-fmlvl', 'data-fmx', 'data-fmout', 'data-fdmgdb', 'data-fdmgimp', 'data-fdmgx', 'data-fdmgclose',
       'data-fdmgpick', 'data-fshoot', 'data-fshr', 'data-fshc', 'data-fshgun', 'data-fshdive', 'data-fshdv', 'data-fshroll', 'data-fshlvl', 'data-fshx',
-      'data-fshmal', 'data-faim', 'data-faimoff', 'data-freload', 'data-ftyped', ...PANEL_KEYS.map((k) => `data-fs-${k}`)],
-    // Fight here on a place tile or a place's drawer (plan 6a Task 7); nothing while a fight runs
-    placeButtons(note) {
-      if (!allowed() || state().fight || !(model().placeKeys || {})[note]) return '';
-      return `<button type="button" data-fplace="${esc(note)}" title="Fight here: the place's creatures are ticked in, its people benched; only PCs standing here are ticked, and nobody moves">Fight here</button>`;
-    },
-    beatButtons(b) {
-      if (!allowed()) return '';
-      const f = state().fight;
-      if (!f) return `<button type="button" data-fight="${esc(b.key)}" title="Fight here: the beat's foes and allies, and the PCs standing here, are ticked in">Fight</button>`;
-      if (f.beat === b.key) return '';
-      return `<button type="button" data-faddbeat="${esc(b.key)}" title="Bring this beat's PCs, foes and allies into the fight">Add to the fight</button>`;
-    },
+      'data-fshmal', 'data-faim', 'data-faimoff', 'data-freload', 'data-ftyped',
+      'data-fwn', 'data-fwl', 'data-fwd', 'data-fwfind', 'data-fwlist', 'data-fpwfill', 'data-fpamt', 'data-fppool', 'data-fptype', 'data-fploc', 'data-fpside', 'data-fpapply', 'data-fpheal', 'data-fptemp', 'data-frowbox', ...PANEL_KEYS.map((k) => `data-fs-${k}`)],
     side() {
       const s = state();
       const f = s.fight;
-      if (f && ui.fightId !== f.id) { ui.fightId = f.id; endArea(); ui.other = {}; ui.peek = null; }
+      if (f && ui.fightId !== f.id) { ui.fightId = f.id; endArea(); ui.other = {}; ui.peek = null; ui.pe = {}; }
       // another window's fight won the race (decision 1)
       if (ui.mine && f && f.id !== ui.mine && !(s.fights || []).some((x) => x.id === ui.mine)) {
         ui.mine = null;
@@ -2340,7 +2797,7 @@
       return d.afterFight ? afterHTML(d) : '';
     },
     click(ev) { return onClick(ev); },
-    // Rows the order's least width is measured with as well as its own (gm.js orderMin, Task 34): a foe row with the
+    // Rows the order's least width is measured with as well as its own (the page's orderMin, stage-fight-host.js; Task 34): a foe row with the
     // fight's longest name and two-digit figures, once acting and once not, so the order's column is as wide from Fight
     // as its rows can grow and the split beside it holds still as they gain numbers. It reserves only what this fight
     // can show: a Block where some foe or ally has one, a gun's Shoot and aim where some row can shoot. CoC measures it
@@ -2349,7 +2806,7 @@
     // every kind would cost the run list at 1449 in every fight (the coordinator's ruling, Task 34 fix round). CoC and
     // GURPS only (D&D's rows keep today's measure). `d` is the render's own.
     // the rem a row's name may reserve in the order's least width, where the system sets one (CoC's 11, Task 38 fix
-    // round); none keeps gm.js's own
+    // round); none keeps the page's own
     nameCap(d) {
       const f = d && d.fight;
       const fr = rules().fight || rules();
@@ -2360,6 +2817,8 @@
     bootFocus() {
       const f = state().fight;
       if (!f) return null;
+      // with no box on the rows (#916), the panel's amount box
+      if (!rowBox()) { const p = document.querySelector('#acting [data-fpamt]'); return p ? attr('data-fpamt', p.dataset.fpamt) : '#fNext'; }
       const row = (f.started && f.turn && document.querySelector(attr('data-fhp', f.turn))) || document.querySelector('#side [data-fhp]');
       return row ? attr('data-fhp', row.dataset.fhp) : '#fNext';
     },
@@ -2385,7 +2844,7 @@
       };
       return [as(true), as(false)];
     },
-    // after every layout pass (gm.js applyLayout): the rows' status strips fit their room
+    // after every layout pass (the page's applyLayout): the rows' status strips fit their room
     afterLayout() {
       fitChips();
       showNewCards();
@@ -2397,7 +2856,7 @@
         if (to) to.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       }
       // a damage box this page's exchange opened takes focus, after the redraw has put focus back where it was
-      if (ui.dmgFocus) { const id = ui.dmgFocus; ui.dmgFocus = null; setTimeout(() => RP.focusTo(attr('data-fhp', id)), 0); }
+      if (ui.dmgFocus) { const id = ui.dmgFocus; ui.dmgFocus = null; setTimeout(() => RP.focusTo(boxSel(id)), 0); }
       // an untouched box that shut keeps focus but not its remembered entry (the redraw puts typed words back)
       if (ui.dmgClear) {
         const id = ui.dmgClear;
@@ -2417,13 +2876,14 @@
           actingStatuses: Array.from(document.querySelectorAll('#acting .nums .st'), (b) => b.textContent.replace(/ ✕$/, '')),
           rows: f.view.rows.map((r) => ({
             id: r.id, note: r.note, copy: r.copy, kind: r.kind, side: sideWord(r), name: r.gmName, in: r.in, held: Boolean(r.held), ini: isNum(r.ini) ? r.ini : null, mod: r.mod,
-            hp: r.hp, max: r.max, ac: r.ac, temp: r.temp, conds: r.conds, exhaustion: r.exhaustion, conc: r.conc, out: r.out, seen: r.seen,
+            hp: r.hp, max: r.max, ac: r.ac, temp: r.temp, conds: r.conds, exhaustion: r.exhaustion, conc: r.conc, out: r.out, seen: r.seen, undetected: Boolean(r.undetected),
             recharge: (r.recharge || []).map((x) => ({ name: x.name, ready: x.ready, rolled: x.rolled })),
             // the systems' figures (step 6b)
             fp: r.fp, fpMax: r.fpMax, mp: r.mp, mpMax: r.mpMax, san: r.san, sanMax: r.sanMax, dex: r.dex, st: r.st, ht: r.ht, dx: r.dx,
             speed: r.speed, fighting: r.fighting, marks: r.marks, deepest: r.deepest, tired: r.tired, gun: r.gun, from: r.from,
             er: r.er, erMax: r.erMax, caster: r.caster, dr: r.dr, faceOpen: r.faceOpen, hit: r.hit, crippled: r.crippled,
             shock: r.shock || 0, cards: r.cards || [],
+            weapons: r.weapons || null,
             skill: r.skill, dodge: r.dodge, parry: r.parry, block: r.block, parries: r.parries || 0, blocks: r.blocks || 0, defended: r.defended || 0, retreat: Boolean(r.retreat),
             manoeuvre: r.manoeuvre || null, aodDefence: r.aodDefence || null, aim: r.aim || 0, evaluate: r.evaluate || 0,
             // CoC's melee (Task 16): the count, the switch, and what the row's buttons and stepper show
@@ -2459,7 +2919,7 @@
       wide: document.documentElement.scrollWidth > window.innerWidth,
       rows: Array.from(document.querySelectorAll('#side ol.to > li[data-frow]'), (li) => ({
         id: li.dataset.frow, name: (li.querySelector('.nm') || {}).textContent, h: Math.round(li.getBoundingClientRect().height),
-        over: li.scrollWidth > li.clientWidth + 1, nameCut: (() => { const n = li.querySelector('.nm'); return Boolean(n) && n.scrollWidth > n.clientWidth + 1; })(),
+        over: li.scrollWidth > li.clientWidth + 1, nameCut: (() => { const cut = (e) => Boolean(e) && e.scrollWidth > e.clientWidth + 1; const n = li.querySelector('.nm'); return cut(n) || cut(n && n.querySelector('.nmh')); })(),
         statuses: Boolean(li.querySelector('.chip')),
         line2: (() => { const l = li.nextElementSibling; return l && l.dataset.row2 === li.dataset.frow ? l.textContent : null; })(),
       })),
@@ -2469,6 +2929,13 @@
   // ------------------------------------------------------------------ events
   // a row's name as the GM sees it now (unmasked, numbered)
   const viewName = (id) => { const f = RP.derived().fight; const v = f && f.view && f.view.rows.find((r) => r.id === id); return v ? v.gmName : null; };
+  // a foe's three states for the players (#920), and what each means, for its pick's title
+  const visOf = (r) => (r.undetected ? 'undetected' : r.seen ? 'named' : 'unnamed');
+  const VIS_TIPS = {
+    named: 'The players see its name and picture',
+    unnamed: 'The players see it by its unseen word only',
+    undetected: 'The players do not see it at all, on the order or the panel',
+  };
   const rowById = (id) => { const f = state().fight; return f ? f.rows.find((r) => r.id === id) || null : null; };
   const split = (v) => { const i = String(v).indexOf('|'); return [v.slice(0, i), v.slice(i + 1)]; };
 
@@ -2477,9 +2944,27 @@
     if (!t || t.disabled) return false;
     const d = t.dataset;
     const f = state().fight;
-    if (d.fight) { startFight(d.fight); return true; }
-    if (d.fplace) { fightHere(d.fplace); return true; }
+    // "+ If:" puts the contingency's key in the fight's groups, so it counts as reached: a contingency fired did happen,
+    // and contingencies never show under Not reached (ruling, one run sheet Task 4d)
     if (d.faddbeat) { addTo({ beat: d.faddbeat }); return true; }
+    if (d.fmore) { const x = rowById(d.fmore); if (x && x.note) addTo({ more: x.note, from: x.id }); return true; }
+    if (d.fremove) {
+      const id = d.fremove;
+      RP.armed(`fightRemove:${id}`, () => {
+        // the redraw takes the focused × with its row: focus goes to the next row's tick (else the one before, else Next),
+        // so a keyboard GM does not lose their place
+        const li = t.closest('li[data-frow]');
+        let to = null;
+        for (const sib of [li && li.nextElementSibling, li && li.previousElementSibling]) {
+          if (!sib || !sib.matches('li[data-frow]')) continue;
+          const k = ['data-ftick', 'data-fsel', 'data-fini'].find((a) => sib.querySelector(`[${a}]`));
+          if (k) { to = attr(k, sib.querySelector(`[${k}]`).getAttribute(k)); break; }
+        }
+        F({ type: 'fightRemove', row: id });
+        RP.focusTo(to && document.querySelector(to) ? to : '#fNext');
+      });
+      return true;
+    }
     if (d.fafter) { const [row, st] = split(d.fafter); const lf = lastFight(); if (lf) RP.dispatch({ type: 'afterClear', fight: lf.id, row, status: st }); return true; }
     if (t.id === 'fAfterAll') { const lf = lastFight(); if (lf) RP.dispatch({ type: 'afterClearAll', fight: lf.id }); return true; }
     if (!f) return false;
@@ -2496,11 +2981,10 @@
     if (t.id === 'fEnd') {
       RP.armed('fightEnd', () => {
         RP.ui.pane = 'cut';
-        const beat = f.beat;
         F({ type: 'fightEnd' });
         scrollTo($('#afterFight'));
-        // focus to a live control, never the page (RF1): the after-fight box's Clear all, else the beat's Fight
-        RP.focusTo(['#fAfterAll', `[id="beat:${beat}"] [data-fight]`, '#hjot'].find((k) => document.querySelector(k)));
+        // focus to a live control, never the page (RF1): the after-fight box's Clear all
+        RP.focusTo(document.querySelector('#fAfterAll') ? '#fAfterAll' : null);
       });
       return true;
     }
@@ -2522,14 +3006,14 @@
     if (d.fsame) {
       F({ type: 'sameForAll', row: d.fsame });
       // a button that went disabled (nothing left to copy) gives focus to Start or Next, else the row's initiative box
-      // in the order, else the header jot: never the page (RF1)
+      // in the order: never the page (RF1)
       const b = document.querySelector(attr('data-fsame', d.fsame));
       const live = (k) => { const el = document.querySelector(k); return el && !el.disabled; };
-      RP.focusTo([b && !b.disabled ? attr('data-fsame', d.fsame) : null, '#fNext', `${attr('data-frow', d.fsame)} [data-fini]`, '#hjot'].find((k) => k && live(k)));
+      RP.focusTo([b && !b.disabled ? attr('data-fsame', d.fsame) : null, '#fNext', `${attr('data-frow', d.fsame)} [data-fini]`].find((k) => k && live(k)));
       return true;
     }
     if (d.faddcast) { addTo({ cast: d.faddcast, count: 1 }); return true; }
-    if (d.faddgroup) { addTo({ group: d.faddgroup }, `${groupWho(d.faddgroup)} at ${RP.groupLabel(d.faddgroup)}`); return true; }
+    if (d.faddgroup) { addTo({ group: d.faddgroup }, `${groupWho(d.faddgroup)} ${atWord(d.faddgroup)} ${RP.groupLabel(d.faddgroup)}`); return true; }
     if (d.fspend !== undefined) {
       const offer = areaOffer(f);
       ui.spend[offer.key] = t.checked ? d.fspend : null;
@@ -2547,6 +3031,13 @@
       return true;
     }
     if (d.fhtype) { const [rid, v] = split(d.fhtype); tapHitChip(rid, v); return true; }
+    // the panel's Damage / healing controls (#916)
+    if (d.fpapply) { applyPanel(d.fpapply, 'damage'); return true; }
+    // an attack's damage into the controls of the row it hits (#917)
+    if (d.fpwfill) { fillWeapon(d.fpwfill); return true; }
+    if (d.fpheal) { applyPanel(d.fpheal, 'heal'); return true; }
+    if (d.fptemp) { applyPanel(d.fptemp, 'temp'); return true; }
+    if (d.frowbox) { setRowBox(Boolean(t.checked)); return true; }
     if (d.fcardpick) { ui.peek = d.fcardpick; ui.showPanel = true; RP.render(); return true; }
     if (d.fcbtn) {
       const parts = d.fcbtn.split('|');
@@ -2591,14 +3082,14 @@
     }
     if (d.fmlvl) { const parts = d.fmlvl.split('|'); const level = parts.pop(); const side = parts.pop(); meleeTap(parts.join('|'), side, level); return true; }
     if (d.fmx) { const m = ui.melee; ui.melee = null; RP.render(); if (m) RP.focusTo(attr('data-fmelee', `${m.target}|${m.response}`)); return true; }
-    if (d.fdmgdb) { const [rid, k] = split(d.fdmgdb); if (ui.dmg && ui.dmg.on === rid && CMath.DB_MODES.includes(k)) ui.dmg.mode = k; RP.render(); RP.focusTo(attr('data-fhp', rid)); return true; }
-    if (d.fdmgimp) { const g = ui.dmg; if (g && g.on === d.fdmgimp && g.impales !== false) { const k = impaleKey(g); ui.impale[k] = !impaleOn(g); } RP.render(); RP.focusTo(attr('data-fhp', d.fdmgimp)); return true; }
+    if (d.fdmgdb) { const [rid, k] = split(d.fdmgdb); if (ui.dmg && ui.dmg.on === rid && CMath.DB_MODES.includes(k)) ui.dmg.mode = k; RP.render(); RP.focusTo(boxSel(rid)); return true; }
+    if (d.fdmgimp) { const g = ui.dmg; if (g && g.on === d.fdmgimp && g.impales !== false) { const k = impaleKey(g); ui.impale[k] = !impaleOn(g); } RP.render(); RP.focusTo(boxSel(d.fdmgimp)); return true; }
     if (d.fdmgpick) {
       const [rid, c] = split(d.fdmgpick);
       const g = ui.dmg;
       if (g && g.on === rid && !g.rolling && !g.stale) { g.entry = c; const b = document.querySelector(attr('data-fhp', rid)); if (b) { b.value = c; markPending(b); } }
       RP.render();
-      RP.focusTo(attr('data-fhp', rid));
+      RP.focusTo(boxSel(rid));
       return true;
     }
     if (d.fshoot) { shootStart(d.fshoot); return true; }
@@ -2614,10 +3105,10 @@
     if (d.faim) { F({ type: 'aim', row: d.faim, on: true }); return true; }
     if (d.faimoff) { F({ type: 'aim', row: d.faimoff, on: false }); return true; }
     if (d.fdmgx) { dmgExtreme(d.fdmgx); return true; }
-    if (d.fdmgclose) { if (ui.dmg && ui.dmg.on === d.fdmgclose) ui.dmg = null; RP.render(); RP.focusTo(attr('data-fhp', d.fdmgclose)); return true; }
+    if (d.fdmgclose) { if (ui.dmg && ui.dmg.on === d.fdmgclose) ui.dmg = null; RP.render(); RP.focusTo(boxSel(d.fdmgclose)); return true; }
     if (d.fmout) { const x = rowById(d.fmout); if (x) F({ type: 'outnumbered', row: x.id, off: !x.outnumberedOff }); RP.focusTo(attr('data-fmout', d.fmout)); return true; }
     if (d.fface) { const x = rowById(d.fface); if (x) F({ type: 'faceOpen', row: x.id, on: !x.faceOpen }); return true; }
-    const id = d.ftick || d.fsel || d.fahalf || d.fhalf || d.fres || d.fseen || d.fout || d.flr;
+    const id = d.ftick || d.fsel || d.fahalf || d.fhalf || d.fres || d.fout || d.flr;
     const r = rowById(id || '');
     if (d.ftick && r) { F({ type: 'fightTick', row: r.id, in: t.checked }); return true; }
     if (d.fsel && r) { ui.sel[r.id] = t.checked; RP.render(); return true; }
@@ -2625,7 +3116,6 @@
     if (d.fhalf && r) { F({ type: 'half', row: r.id, on: !r.half }); return true; }
     if (d.fres && r) { F({ type: 'resisted', row: r.id, on: !r.resisted }); return true; }
     if (d.fside && d.fsiderow) { const x = rowById(d.fsiderow); if (x && FM.isSide(d.fside)) F({ type: 'setSide', row: x.id, side: d.fside }); return true; }
-    if (d.fseen && r) { F({ type: 'seen', row: r.id, on: !r.seen }); return true; }
     if (d.fgun) { const x = rowById(d.fgun); if (x) F({ type: 'firearm', row: x.id, on: !x.gun }); return true; }
     if (d.fout && r) { F({ type: 'out', row: r.id, on: !r.out }); return true; }
     if (d.flr && r) { F({ type: 'counter', row: r.id, kind: 'lr', value: r.lr > 0 ? r.lr - 1 : r.lrMax }); return true; }
@@ -2688,6 +3178,11 @@
     if (on && r) ui.bad[key] = { words: t.value, was: shown(r, f) }; else delete ui.bad[key];
     if (on) t.setAttribute('aria-invalid', 'true'); else t.removeAttribute('aria-invalid');
     syncLine2(t.dataset[f]);
+    // the words are seen: a row at the foot of the order's scroll brings its second line up from under the acting panel
+    if (on) {
+      const l2 = document.querySelector(`#side ol.to > li[data-row2="${CSS.escape(t.dataset[f])}"]`);
+      if (l2) l2.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
   }
   // Enter in a row's damage box (or on its hit location list): the entry applied, or refused with its reason.
   function enterBox(t) {
@@ -2700,14 +3195,8 @@
     if (!e) { t.setCustomValidity(words().entryInvalid || INVALID); t.reportValidity(); return; }
     // the GM picks the pool: an entry into a pool the row has no figure in (e-3 with no Energy Reserve, f-3 with no
     // FP) is refused, never paid from another pool instead
-    const row = rowById(d.fhp);
-    const pool = e.pool !== 'hp' && e.pool !== 'temp' ? FM.poolOf(FM.rulesOf(state().fight), e.pool) : null;
-    if (pool && row && !isNum(row[pool.key])) {
-      const w = words();
-      const own = { er: w.noReserve, fp: w.noFp }[pool.key];
-      refuse(t, own || `No ${pool.label || pool.key} on this row`);
-      return;
-    }
+    const no = poolRefusal(rowById(d.fhp), e);
+    if (no) { refuse(t, no); return; }
     const entry = t.value;
     t.value = '';
     markPending(t);
@@ -2723,7 +3212,7 @@
     }, (err) => {
       rollFailed(err);
       // the words go back in the box, as typed
-      ui.pending[d.fhp] = entry;
+      putBack(d.fhp, entry);
       RP.render();
     });
   }
@@ -2749,8 +3238,15 @@
   function markPending(t) {
     const id = t.dataset.fhp;
     const v = t.value;
-    // the title keeps the words whole as they change (a narrow box clips a long place)
-    const tip = v.trim() || t.dataset.tip || '';
+    // the panel's controls (#916): a refusal holds while the entry they build is the one refused; the preview follows
+    if (t.panel) {
+      if (ui.refused[id] && ui.refused[id].words !== v) delete ui.refused[id];
+      syncPanel(id);
+      syncLine2(id);   // the row's waiting mark follows the amount (#937 review)
+      return;
+    }
+    // the title keeps the words whole as they change (a narrow box clips a long place), and a resisted row's warning (#842)
+    const tip = [v.trim() || t.dataset.tip || '', t.dataset.restip || ''].filter(Boolean).join('. ');
     if (tip) t.title = tip; else t.removeAttribute('title');
     // a refused entry stays refused while its words are in the box; any change clears the reason
     if (ui.refused[id] && ui.refused[id].words !== v) delete ui.refused[id];
@@ -2852,19 +3348,41 @@
     const f = state().fight;
     if (f && f.rows.some((r) => r.held)) F({ type: 'placeHeld' });
   }
-  // the release of a press (gm.js endHold), after its click has landed and its redraw has come
+  // the release of a press (redraw.js endHold), after its click has landed and its redraw has come
   part.afterPress = () => { if (!inHold(document.activeElement)) placeHeld(); };
   document.addEventListener('focusout', (ev) => {
     if (!inHold(ev.target)) return;
     // after the redraw that may be under way (it puts focus back into a box it drew again); a press's own leave waits
-    // for its release (gm.js's press state, the one there is)
+    // for its release (redraw.js's press state, read as RP.pressing())
     setTimeout(() => { if (!RP.pressing() && !inHold(document.activeElement)) placeHeld(); }, 0);
   });
 
   document.addEventListener('keydown', (ev) => {
     const t = ev.target;
     const d = (t && t.dataset) || {};
+    // a letter on a closed status list never picks a status by the browser's type-ahead: a status is chosen, not typed
+    // (here, with the fight's own controls)
+    if (t.matches && t.matches('select[data-fstatus]') && ev.key.length === 1 && ev.key !== ' ' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) { ev.preventDefault(); return; }
     if (ev.isComposing) return;
+    // Alt+Enter on a row's tick box opens that row's panel, as a click on its name does (#947). Only there: a status or
+    // side list, or a half-typed box, would apply what it holds first (both reviews)
+    if (ev.key === 'Enter' && ev.altKey && (d.ftick || d.fsel) && t.closest) {
+      const li = t.closest('#side ol.to > li[data-frow]');
+      const nm = li && li.querySelector('[data-fpeek]');
+      if (nm) {
+        ev.preventDefault();
+        const id = li.dataset.frow;
+        const which = d.ftick ? 'data-ftick' : 'data-fsel';
+        nm.click();
+        // the order is redrawn: the cursor goes back to the same tick box, unless the panel took it (a blank row's box)
+        requestAnimationFrame(() => {
+          if (document.activeElement && document.activeElement !== document.body) return;
+          const back = document.querySelector(`#side ol.to > li[data-frow="${CSS.escape(id)}"] input[${which}]:not(:disabled)`);
+          if (back) back.focus();
+        });
+        return;
+      }
+    }
     // the quick-figures strip (#897 e): Enter applies, Escape closes it (as Later)
     if (d.fq !== undefined && (ev.key === 'Enter' || ev.key === 'Escape')) { ev.preventDefault(); if (ev.key === 'Enter') applyQuick(); else closeQuick(true); return; }
     if (ev.key === 'Escape' && t.closest && t.closest(ADD_PARTS) && closeAddList()) {
@@ -2873,10 +3391,37 @@
       ev.preventDefault();
       return;
     }
+    // a foe's attack line (#917): Enter sends the line; Enter in the search takes its first hit
+    if (ev.key === 'Enter' && (d.fwn ?? d.fwl ?? d.fwd) !== undefined) { ev.preventDefault(); commitWeapon(t); return; }
+    if (ev.key === 'Enter' && d.fwfind !== undefined) {
+      ev.preventDefault();
+      const list = document.querySelector(`#acting ${attr('data-fwlist', d.fwfind)}`);
+      const hit = list && Array.from(list.options).find((o) => o.value !== '');
+      if (hit) pickWeapon(d.fwfind, hit.value);
+      return;
+    }
+    // the panel's amount box (#916): Enter applies the damage, Esc empties it (a stale exchange's box shuts)
+    if (d.fpamt !== undefined && (ev.key === 'Enter' || ev.key === 'Escape')) {
+      ev.preventDefault();
+      const id = d.fpamt;
+      if (ev.key === 'Enter') { applyPanel(id, 'damage'); return; }
+      if (owedTo(id) && ui.dmg.stale) { ui.dmg = null; RP.render(); RP.focusTo(attr('data-fpamt', id)); return; }
+      t.setCustomValidity('');
+      t.value = '';
+      if (owedTo(id)) ui.dmg.entry = ''; else peOf(id).amount = '';
+      markPending(panelBox(id, 'damage'));
+      return;
+    }
+    // Enter on the panel's type, place or side list applies the damage when an amount is typed
+    if (ev.key === 'Enter' && (d.fptype ?? d.fploc ?? d.fpside) !== undefined) {
+      const id = d.fptype ?? d.fploc ?? d.fpside;
+      if (amountOf(id).trim()) { ev.preventDefault(); applyPanel(id, 'damage'); }
+      return;
+    }
     // Esc empties a damage or healing box that was typed in and not applied (PRENTICE's PR review 2, D3)
     if (ev.key === 'Escape' && d.fhp !== undefined) {
       ev.preventDefault();
-      if (ui.dmg && ui.dmg.on === d.fhp && ui.dmg.stale) { ui.dmg = null; t.value = ''; markPending(t); RP.render(); RP.focusTo(attr('data-fhp', d.fhp)); return; }
+      if (ui.dmg && ui.dmg.on === d.fhp && ui.dmg.stale) { ui.dmg = null; t.value = ''; markPending(t); RP.render(); RP.focusTo(boxSel(d.fhp)); return; }
       t.setCustomValidity('');
       t.value = '';
       markPending(t);
@@ -3061,7 +3606,19 @@
       const key = badKey(STAT[f].k, t.dataset[f]);
       if (ui.bad[key]) ui.bad[key].words = t.value;
     }
+    // the weapon search (#917): the list beside it narrows as the words are typed (no redraw: the caret stays)
+    if (t.dataset && t.dataset.fwfind !== undefined) {
+      ui.weaponFind[t.dataset.fwfind] = t.value;
+      delete ui.weaponPicked[t.dataset.fwfind];
+      const list = document.querySelector(`#acting ${attr('data-fwlist', t.dataset.fwfind)}`);
+      if (list) list.innerHTML = weaponOptions(t.value);
+    }
     if (t.dataset && t.dataset.fhp !== undefined) markPending(t);
+    if (t.dataset && t.dataset.fpamt !== undefined) {
+      const id = t.dataset.fpamt;
+      if (owedTo(id)) ui.dmg.entry = t.value; else peOf(id).amount = t.value;
+      markPending(panelBox(id, 'damage'));
+    }
     if (t.id === 'fAddName') {
       ui.addText = t.value;
       ui.addHits = FM.addChoices(addCast(), t.value, RS.castSearch);
@@ -3104,6 +3661,17 @@
     }, 0);
   });
 
+  // A foe's attack line (#917): leaving any of its boxes sends the line as it stands, taken now (weaponSnapshot) and sent
+  // once focus has moved, so a Tab keeps its place through the redraw. A box a redraw put back with half-typed words fires
+  // no change when it is left, and this still sends them; never on the redraw itself (the new box holds the words).
+  document.addEventListener('focusout', (ev) => {
+    const t = ev.target;
+    const d = (t && t.dataset) || {};
+    if ((d.fwn ?? d.fwl ?? d.fwd) === undefined || RP.drawing()) return;
+    const snap = weaponSnapshot(t);
+    if (snap) setTimeout(() => sendWeapon(snap), 0);
+  });
+
   // A box the redraw removes fires change in the middle of the redraw. When the redraw drew it again, its
   // half-typed words are in the new box (sent when it is left, never on the redraw). When it is gone for good
   // (another window unticked the row), its number is sent from the old box, and focus that fell to nothing
@@ -3137,6 +3705,59 @@
       return;
     }
     if (d.fhlocsel !== undefined) { pickLocation(d.fhlocsel, t.value); return; }
+    // an arrow on the closed list moves through the choices: only Enter or leaving it sets one (#867), so arrowing
+    // from unnamed to undetected never stops at named
+    if (d.fvis !== undefined) {
+      if (arrowedAt && arrowedAt.el === t && performance.now() - arrowedAt.at < ARROW_MS) return;
+      // letters typed on the closed list (macOS changes it with each one): set once the typing stops, so a redraw
+      // mid-word never drops the letters typed so far ("u" then "n" would land on named)
+      if (visTyped && visTyped.el === t && performance.now() - visTyped.at < VIS_TYPE_MS) {
+        clearTimeout(visTimer);
+        // a redraw in the wait puts a new list in its place, holding the letters' choice (the page's update): that one is set
+        const id = d.fvis;
+        visTimer = setTimeout(() => {
+          const el = t.isConnected ? t : document.querySelector(`select[data-fvis="${CSS.escape(id)}"]`);
+          if (el) pickVis(el);
+        }, VIS_TYPE_MS);
+        return;
+      }
+      pickVis(t);
+      return;
+    }
+    // the panel's lists (#916), kept for the row. The pool redraws the panel (its buttons' words, no type for a pool);
+    // a type, place or side changes the lists in place, so a list typed into by its letters keeps them (`cut` past `cr`)
+    if (d.fppool !== undefined) { peOf(d.fppool).pool = t.value || 'hp'; RP.render(); return; }
+    const pick = d.fptype ?? d.fploc ?? d.fpside;
+    if (pick !== undefined) {
+      const pe = peOf(pick);
+      if (d.fptype !== undefined) pe.type = t.value || null;
+      else if (d.fploc !== undefined) { pe.location = t.value === 'torso' ? null : t.value; pe.side = null; } else pe.side = t.value || null;
+      // a place the new type cannot hit goes back to the torso
+      if (wounding() && pe.type && pe.location && FM.cannotTarget(FM.hitText({ amount: '1', type: pe.type, location: pe.location }), fightRules())) pe.location = null;
+      syncPanelLists(pick);
+      return;
+    }
+    // a foe's attack line (#917): its boxes sent as they stand when one is left; a weapon picked from the list (an arrow on
+    // the closed list is reading it, as the status list's is: Enter or leaving it picks)
+    // (sent when the box is left: the focusout below, which a redrawn box fires too)
+    if (d.fwn !== undefined || d.fwl !== undefined || d.fwd !== undefined) return;
+    if (d.fwlist !== undefined) {
+      if (arrowedAt && arrowedAt.el === t && performance.now() - arrowedAt.at < ARROW_MS) return;
+      if (RP.drawing()) return;
+      clearTimeout(wlTimer);
+      // letters typed on the closed list (macOS changes it with each one): picked once the typing stops, as the
+      // visibility list's are, so a pick mid-word never sends the next letters to the list drawn after it
+      if (wlTyped && wlTyped.el === t && performance.now() - wlTyped.at < VIS_TYPE_MS) {
+        const id = d.fwlist;
+        wlTimer = setTimeout(() => {
+          const el = t.isConnected ? t : document.querySelector(`select[data-fwlist="${CSS.escape(id)}"]`);
+          if (el && el.value !== '') pickWeapon(id, el.value);
+        }, VIS_TYPE_MS);
+        return;
+      }
+      if (t.value !== '') pickWeapon(d.fwlist, t.value);
+      return;
+    }
     if (d.fstatus !== undefined) {
       // an arrow on the closed list (Windows's and Linux's Chrome) changes it at once: that is reading the list, not a
       // pick, so the status waits for Enter or for the list being left (#867)
@@ -3144,6 +3765,20 @@
       pickStatus(t);
     }
   });
+
+  // What the players know of a foe (#920), set from its row's pick. Each step is sent so nothing between shows more:
+  // to unnamed, the name goes first while it is still undetected; to named, `seen` (which also detects it).
+  function pickVis(t) {
+    const r = rowById(t.dataset.fvis);
+    const v = t.value;
+    if (!r || !VIS_TIPS[v] || v === visOf(r)) return;
+    if (v === 'undetected') F({ type: 'detect', row: r.id, on: false });
+    else if (v === 'named') F({ type: 'seen', row: r.id, on: true });
+    else {
+      if (r.seen) F({ type: 'seen', row: r.id, on: false });
+      if (r.undetected) F({ type: 'detect', row: r.id, on: true });
+    }
+  }
 
   // The status a list shows, added to its row; the list goes back to "+ status".
   function pickStatus(t) {
@@ -3166,10 +3801,28 @@
   const LIST_KEYS = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp']);
   const ARROW_MS = 50;
   let arrowedAt = null;
+  // the last letter typed on a foe's visibility pick, and the pick waiting for the typing to stop (#920)
+  const VIS_TYPE_MS = 800;
+  let visTyped = null;
+  let visTimer = null;
+  // the weapon list's letters (#917), as the visibility list's
+  let wlTyped = null;
+  let wlTimer = null;
   document.addEventListener('keydown', (ev) => {
     const t = ev.target;
-    if (!t.matches || !t.matches('select[data-fstatus]')) return;
+    if (!t.matches || !t.matches('select[data-fstatus], select[data-fvis], select[data-fwlist]')) return;
     if (LIST_KEYS.has(ev.key) && !ev.altKey) { arrowedAt = { el: t, at: performance.now() }; return; }
+    if (t.dataset.fwlist !== undefined) {
+      if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) { wlTyped = { el: t, at: performance.now() }; return; }
+      if (ev.key === 'Enter' && t.value !== '') { ev.preventDefault(); clearTimeout(wlTimer); pickWeapon(t.dataset.fwlist, t.value); }
+      return;
+    }
+    if (t.dataset.fvis !== undefined) {
+      if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) { visTyped = { el: t, at: performance.now() }; return; }
+      if (ev.key === 'Enter') { ev.preventDefault(); clearTimeout(visTimer); pickVis(t); }
+      if (ev.key === 'Escape') { clearTimeout(visTimer); const r = rowById(t.dataset.fvis); if (r) t.value = visOf(r); }
+      return;
+    }
     if (ev.key === 'Enter' && t.value) { ev.preventDefault(); pickStatus(t); return; }
     if (ev.key === 'Escape' && t.value) t.value = '';
   }, true);
@@ -3177,9 +3830,31 @@
   // The status goes on once focus has moved (Tab): a redraw while focus is between the two would drop it to the page.
   document.addEventListener('focusout', (ev) => {
     const t = ev.target;
+    if (t.matches && t.matches('select[data-fvis]') && !RP.drawing()) { setTimeout(() => { if (t.isConnected && document.activeElement !== t) pickVis(t); }, 0); return; }
+    // a weapon arrowed to on the closed list is picked on leaving it; one already picked (Enter moves focus) is not sent again
+    if (t.matches && t.matches('select[data-fwlist]') && !RP.drawing()) {
+      const id = t.dataset.fwlist;
+      setTimeout(() => { if (t.isConnected && t.value !== '' && document.activeElement !== t && ui.weaponPicked[id] !== t.value) { clearTimeout(wlTimer); pickWeapon(id, t.value); } }, 0);
+      return;
+    }
     if (!t.matches || !t.matches('select[data-fstatus]') || !t.value || RP.drawing()) return;
     setTimeout(() => { if (t.isConnected && t.value && document.activeElement !== t) pickStatus(t); }, 0);
   });
 
   RP.parts.push(part);
+  // A fight started, or rows joined, by the Stage's Fight (stage-fight.js), after its dispatches: `ui.mine` for the two-window race note, the pane at its top, focus on the first blank
+  // row's panel box, else Start (never the page).
+  window.RunSheetFightView = {
+    started(id) {
+      ui.mine = id;
+      RP.ui.pane = 'cut';
+      RP.paneTop();
+      const g = state().fight;
+      if (g && g.id === id) pickBlank(g.rows.map((r) => r.id));
+      // the Stage's Fight button sits in the details, which the fight hides: focus there is on nothing the GM can see
+      const a = document.activeElement;
+      if (!a || a === document.body || !a.isConnected || a.offsetParent === null) RP.focusTo('#fNext');
+    },
+    joined(ids) { if (ids && ids.length) pickBlank(ids); },
+  };
 }());
