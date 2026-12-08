@@ -52,6 +52,9 @@ else in the doc is ignored by the checker, so a GM can add notes.
   of the most the hit dice can roll, such as `75%`.
 - **Boss standard:** *optional*. Free text, such as legendary resistances,
   legendary and lair actions, minion count.
+- **Rescaling:** *optional*. `never` (the default: a built fight is never
+  rescaled to the roster) or `levers` (the prep names the fight's levers,
+  and the GM may pull them before or during play).
 - **Risk note:** `yes` to give one line on how the main fight plays at the
   lowest and highest eligible level, `no` otherwise. `yes,` followed by
   the levels names which ones to cover, such as

@@ -76,8 +76,13 @@ Use the campaign's own names for its units where it has them.
 ## Encounters
 
 - Build every encounter budget for the profile's party size. Never multiply the budget by
-  the characters who signed up, and never rescale a built fight to the
-  roster. The danger is fixed and players choose their risk.
+  the characters who signed up.
+- The profile's `Rescaling` decides what happens after the build. With
+  `never`, the default, a built fight is never rescaled to the roster:
+  the danger is fixed and players choose their risk. With `levers`, the
+  prep names the levers (more or fewer foes, hit points within their
+  range, reinforcements, terrain, a foe that flees early) and the GM may
+  pull them before or during play.
 
 ## The world
 

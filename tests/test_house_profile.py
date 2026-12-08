@@ -109,3 +109,11 @@ def test_session_pacing_split_is_optional():
                             "- **World taste:** yes\n"
                             "- **Session pacing split:** 40 combat, 40 social, 20 exploration")
     assert pc.check_text(text) == []
+
+
+def test_rescaling_is_optional_and_checked():
+    ok = TEMPLATE.replace("- **Risk note:** yes",
+                          "- **Rescaling:** levers\n- **Risk note:** yes")
+    assert pc.check_text(ok) == []
+    bad = ok.replace("Rescaling:** levers", "Rescaling:** sometimes")
+    assert any("Rescaling" in p for p in pc.check_text(bad))

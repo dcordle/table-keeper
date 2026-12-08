@@ -86,6 +86,7 @@ SPEC = {
         "Other fights": (True, _other),
         "Monster hit points": (True, _hp),
         "Boss standard": (False, None),
+        "Rescaling": (False, {"never", "levers"}),
         "Risk note": (True, _risk),
     },
     "Travel": {
