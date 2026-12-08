@@ -1,8 +1,9 @@
 # Project-docs mode
 
 Use this when the profile's `Record` is `project docs`: the campaign's
-record is a claude.ai Project's docs, read and written with the Projects
-tool, and there is no vault.
+record is a claude.ai Project's docs, and there is no vault. When the
+profile names a `Repository`, that repository holds the same docs and is
+where every change goes.
 
 ## What to skip
 
@@ -17,7 +18,11 @@ Skip the reference files that only describe the vault (`vault-access.md`,
 ## Reading the record
 
 - Read the profile first, then the docs its `Key docs` field names, with
-  `project_read`. Use `project_search` to find anything else.
+  whatever the session has: the Projects tool, the Project's files, or a
+  checkout of the profile's `Repository`. When both the Project and the
+  repository are at hand, read the repository's default branch: the
+  Project's copy can lag behind it. Search the same way to find anything
+  else.
 - Read the doc before stating a rule, number, name or state from it.
   Never quote a rule or number from memory.
 - The campaign's own Project instructions and docs win over the skills.
@@ -30,8 +35,8 @@ Skip the reference files that only describe the vault (`vault-access.md`,
   when it has one, and follow `prep-core.md`. To pick up from the last
   session, read the latest entry in the campaign's session log doc.
   Deliver the prep in chat, and write it as a doc only when the GM asks.
-- **session-play:** answer from `project_search`, short and fast. Write
-  nothing.
+- **session-play:** answer from a search of the docs, short and fast.
+  Write nothing.
 - **session-wrapup:** from notes or a transcript, give the recap, then run
   the after-session order in `prep-core.md`, naming the doc each change
   belongs in. Show the doc changes in chat and write them once the GM
@@ -53,5 +58,10 @@ Skip the reference files that only describe the vault (`vault-access.md`,
 - Docs hold settled decisions only. Proposals stay in chat until the GM
   settles them. Put no process notes, audit trails or change logs inside
   a doc.
-- Before each `project_write`, read the doc fresh, change only what was
-  settled, and write the whole doc back. One doc per write.
+- With a `Repository`: make each change on a branch of that repository,
+  read each doc fresh before changing it, change only what was settled,
+  and open a pull request. Never write into the Project directly: the
+  sync brings the change in.
+- Without one: before each write with the Projects tool, read the doc
+  fresh, change only what was settled, and write the whole doc back. One
+  doc per write.

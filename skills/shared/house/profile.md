@@ -83,6 +83,10 @@ else in the doc is ignored by the checker, so a GM can add notes.
 - **Where:** the Project name or the vault folder.
 - **Key docs:** *optional*. A comma list of the docs that hold the rules,
   such as `Design Document, Campaign Brief`.
+- **Repository:** *optional*, for `project docs`. The GitHub repository,
+  written `owner/name`, that holds the docs and syncs them into the
+  Project. When it is set, every doc change goes to that repository by a
+  pull request, and nothing is written into the Project directly.
 
 ### Reference
 
