@@ -9,6 +9,102 @@ Releases before 1.11.0 are in [docs/history/changelog-archive.md](docs/history/c
 
 ---
 
+## [1.13.6] - 2026-12-09
+
+Publish tool 1.71.5.
+
+### Added
+
+- On a night with no Plan, the Stage's Threads open with "Touched since Session N": the people, places and things you created or edited through the skills since the last session, newest first. Wrap-up's own writes, migrations and syncs don't count (#1025).
+
+### Changed
+
+- The run sheet's Reference Panel shows a note's Connections the way your player site does (tree, web or cards, per your connections setting), with your GM-only ties marked; the player site still never shows them (#1022).
+- Wrap-up writes its batch as soon as the dry run is clean and tells you afterwards what went in; it stops first only for questions that are yours to answer (#1004).
+
+### Fixed
+
+- The run sheet no longer mixes two sessions when the table switches sessions as a page opens, never reuses a revision after two crashes in a row, and keeps a jot deleted offline deleted when another tab replays adding it (#1028).
+
+## [1.13.5] - 2026-12-09
+
+### Changed
+
+- session-play asks once, as the night starts, "Open the run sheet?"; on a yes it starts the sheet, gives you the link and any warnings, and stops it when you ask. session-prep ends a full prep with "Plan's done. Want to see it on the run sheet?", so you can spot gaps while there's time to fix them (#1039).
+
+## [1.13.4] - 2026-12-09
+
+Publish tool 1.71.4.
+
+### Fixed
+
+- A picture a published Wrap-Up's recap shows (a scene picture, as the Story page shows it) can be put on the players' screen again; the Stage had held it as a Keeper picture. Only a picture the site really shows is freed: the Wrap-Up must publish by the site's own rules, its settings must read, and it must be the very file the site picks; pictures in a Wrap-Up's hidden parts, or that a withheld Plan or note also uses, stay held (#1043).
+- `gma stat-fill` fills a creature note that names a stock creature ("SRD **Young White Dragon**") with AC and HP but none of its actions, as the run sheet's warning says to, keeps your own tuning lines below the block and your own AC as the one the run sheet reads, and leaves a note with its own separate character sheet alone (#1044).
+- "No picture" on a scene sticks: it's saved on the scene's note (`no_picture`), so the scene stays bare on a fresh Stage, in a fight, and on the players' screen, instead of the place's or hub's picture coming back; Back to the place clears it. Wrap-up writes it with `scene-package --no-picture` / `--picture-back`, which replace `--clear-backdrop` (#1041).
+
+## [1.13.3] - 2026-12-08
+
+Publish tool 1.71.3.
+
+### Added
+
+- A Place line with several linked places gives the beat each one as a place of its own, as a hub does, each with its picture and the beat's people at their counts (#1002).
+- A notice put up from End of night shows on the Stage panel too, with a Take it down button there (#1035).
+- A GURPS weapon picked from the weapon search carries its Acc, RoF, Recoil, Bulk and range into the To-hit calculator, so an aimed, long or rapid shot reads right without retyping (#939).
+
+### Changed
+
+- Pressing Fight gives one Undo for everyone it brought in, not one per person, benched arrivals included; later adds keep their own (#1010).
+
+### Fixed
+
+- Setting up before play no longer counts as play: a scene enters the record only once a PC has stayed there for the grace time, so rehearsing leaves no Table Log or Last placed line and a scene you placed people in and moved on from deletes without asking. Time with the run sheet stopped doesn't count toward a visit, and End of night counts where the PCs stand, whatever the grace time (#1024).
+- "No picture" on a saved table scene reaches its note: wrap-up empties the old picture with `scene-package --clear-backdrop`, even if the scene was taken down first (#1003).
+- The run sheet names a PC by its note's own name (its `name:`, else its heading), not its file name, and never by a sheet's own title ("GURPS 4e Character Sheet"), on your page or the players' screen; old saved fights still find their PCs (#986).
+- A person you Show and leave up past the grace time is filed in the Table Log as `Shown: [[Name]]`, including someone brought in from Find, and wrap-up offers them as candidates you confirm (#989).
+- A scene's place reads by the place's own name, and a plain-words Place that names the scene note's place uses that place, matched by its name or heading (#979, #997).
+- "Put them where they were left" also works from the last Table Log when a PC note has no Location line; a place named in your note on that line never moves a PC (#1011).
+- After Unmask, a disguised NPC's true portrait loads on the players' screen, and over everything, even for a withheld NPC; it lifts only that NPC's own hold, and masking again refuses it at once (#1016).
+- In GURPS fights a PC's chosen manoeuvre (Aim and its turns, All-Out choices) shows on their row on the players' screen; a foe's only once the players can see its name (#1026).
+- `gma table` on a copy of a vault no longer writes the live site's sheets into your real vault: it flushes only when the site was published from that very vault, and `--no-flush` skips it (#1038). The "one_section is no longer used" warning at its start on a copy came from the same flush and is gone with it (#1037).
+- The chips over each Stage panel have a row of their own and no longer cover the portraits (#1033).
+- An End-of-night notice on a player's phone is sized to the screen instead of a word to a line (#1034).
+- A scene whose note and Plan both have a Starts it line opens with the Plan's line alone, as written, not both (#1036).
+- From review: a sheet heading hidden in a gm-only block no longer lets the file's name reach the players; a PC "on the road from" a place, in their note or the last Table Log, isn't put back there; a move made while the run sheet was stopped doesn't count the gap as time at the scene; a person shown on the players' screen can be revealed once you confirm them, even with `publish: false` (#986, #1011, #1024, #989).
+
+## [1.13.2] - 2026-12-08
+
+Publish tool 1.71.2.
+
+### Fixed
+
+- The leak check stops the build when a published page shows a Keeper map's picture (the GM half of a map pair, or a map the site doesn't publish), including a page banner and the props cover; a player map's own plate still publishes. The run sheet's Keeper-picture hold uses the same map rule (#996).
+- The players' screen, the fight order, captions and the Stage's preview never name someone by a heading the player site hides (a stub page's cut, a hidden section, a gm_aliases label); your own run sheet still shows the true name (#981).
+- A hidden comment, gm-only block or GM callout under a line that only looks like a code fence (four spaces in, a backtick after the marks, inside a comment, or a fence line inside a `%%` comment) is now hidden on the player site. Below a code fence that never closes (a half-deleted code block), gm-only blocks, hidden callouts, spoilers and comments stay hidden, and the unclosed fence is still reported. Every fence the publisher, the run sheet and the scripts read now follows the page's own reading (#999).
+- A dataview query holding ``` inside a string no longer swallows the rest of the note: the text after it publishes, and hidden blocks after it stay hidden (#974).
+- From review: a published Keeper map never frees another map's hold, and a plate both halves share stays a finding in any order; a banner link counts only with its picture, a default banner only when a page shows it; a Keeper map written `doc_type: " map "` or in `{...}` frontmatter is still known. A gm-only block or comment a removed dataview query leaves open keeps hiding; a `%%` inside an HTML comment hides nothing (#996, #999).
+- From review: a fenced example's HP never replaces a creature's real HP on the run sheet; a note's heading is found behind a comment; a valid `hide.fields` still hides `name:` when `hide.sections` is unreadable; a secret name declared in an archived folder stays off the players' screen (#981).
+- From review: a code example inside a list item no longer swallows the heading or character entry after it in vault-check, vault-write, session context and the licence check (#999).
+
+## [1.13.1] - 2026-12-08
+
+Publish tool 1.71.1.
+
+### Changed
+
+- The GURPS character sheet template has an Unspent row in its Points Summary, so End of night's character-point award lands on new sheets. The update adds the row (at 0) to older GURPS PC sheets that lack it (check `gurps-unspent-row`) (#1013).
+- `manifest never-publish` also writes `keep_hidden: true`, and adds whichever of `publish: false` and `keep_hidden: true` a note lacks, so a note you never-publish stays hidden when wrap-up offers reveals (#1005).
+
+### Fixed
+
+- `export-new` no longer stops with "n must be > 0" when an export name carries a number no note has (for example "Warehouse 47"); the name is filed as new (#1027).
+- `gma image` can draw a picture for a planned scene note and embed it after the line you name (for example `**Show the players:**`), so the run sheet can show it; the picture goes after the whole paragraph, even hard-wrapped prose (#993).
+- Wrap-up no longer stays silent about pictures in a vault that uses them but has no picture source saved: it asks who draws (#1006).
+- A place or person the party met in play is no longer kept hidden by a prep-time `publish: false`: the reveal scan marks it as met, and `reveal --publish` clears the flag and publishes it. A `publish: false` note the session never touched stays hidden, and a new optional `keep_hidden: true` pins a note hidden even after the party meets it. Campaign Log rows that link the session count as met; a link inside a comment never does, and a link with a folder (`[[Old/Ida]]`) names the note at that path (#1005).
+- `mobrpg suggest`, `sync` and `adopt` treat notes made from the Organization template as factions, and report a note skipped for its type instead of dropping it silently (#1021).
+- mobrpg relationship stamps follow the GM's decisions: `pull-canon` marks each accepted or dismissed from its suggestion, and a relationship never sent reads `unsent`, not `pending`; this covers lines on a note still under review, a dismissal later reinstated and accepted, and both halves of a mirrored pair (serves/employs) sent as one event (#1019).
+- `mobrpg images --push` skips a re-saved copy of a picture already on the element ("same picture, different file") instead of uploading it again; a photo stored sideways matches its upright copy, a small edit such as a marker on a map still uploads, and a copy uploaded earlier in the run counts. This needs the optional Pillow package (`mobrpg-cli[images]`) (#1020).
+
 ## [1.13.0] - 2026-12-03
 
 ### Added

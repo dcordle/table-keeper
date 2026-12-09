@@ -58,7 +58,11 @@
     const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice().sort() : []);
     const o = c && typeof c === 'object' ? c : {};
     // once a scene is saved its note keeps the name it was saved under: renaming it later is not an unsaved change
-    const text = JSON.stringify([o.savedTo ? '' : String(o.name || ''), String(o.place || ''), list(o.people), list(o.hidden), list(o.things), String(o.backdrop || '')]);
+    // "No picture" (#1003) is a change the note must take (its backdrop emptied): in the word only while on, so every
+    // word saved before stays as it was
+    const parts = [o.savedTo ? '' : String(o.name || ''), String(o.place || ''), list(o.people), list(o.hidden), list(o.things), String(o.backdrop || '')];
+    if (o.pictureOff === true) parts.push('no picture');
+    const text = JSON.stringify(parts);
     let h = 0x811c9dc5;
     for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
     return h.toString(16);
@@ -213,6 +217,8 @@
       for (const n of list(a.people)) add(c.people, n);
       for (const n of list(a.things)) add(c.things, n);
       if (str(a.backdrop)) c.backdrop = a.backdrop;
+      // the note says "No picture" (its `no_picture`, #1041): the scene starts with the picture off, as the GM left it
+      if (a.pictureOff === true) c.pictureOff = true;
       if (str(a.place)) c.place = a.place;
       // a carried-over scene's own name (cold drive D2): the vault's, so its beat and the record name it
       if (str(a.name) && !c.name) c.name = a.name.trim();
@@ -226,6 +232,7 @@
       // on the players' screen by it, nor its picture. Whoever the panel does not show is held hidden, as sceneAdd holds one
       // added while up: only Show reveals them (▶ and ↩ show the unhidden alone), never a rename or any other first edit
       if (!isUp(s, a.key)) return;
+      if (c.pictureOff) SH.placeOff(s, { group: a.key, on: true }, at); // taking a picture off is never a leak
       const panel = s.panels[a.key];
       const on = Array.isArray(panel.people) ? panel.people : [];
       for (const n of c.people) if (!on.includes(n)) add(c.hidden, n);
@@ -345,7 +352,7 @@
       // played tonight (a PC stood there, a fight ran there, or it stayed up past the grace time, derive's rule).
       // `a.graceMs` is the vault's grace time (the server sets it from the vault on every delete it applies), 0 to 60 s
       const graceMs = Number.isFinite(a.graceMs) ? Math.min(60000, Math.max(0, a.graceMs)) : Show.GRACE_MS;
-      const been = (isObj(s.visited) && s.visited[key]) || Show.sceneRan(s, key, at, graceMs);
+      const been = Show.visitCounted(s, key, at, graceMs) || Show.sceneRan(s, key, at, graceMs);
       const why = [];
       if (pos.some(standing)) why.push('A PC stands there: they will be on no scene.');
       if (fightThere) why.push('A fight is running there: it ends.');
@@ -382,16 +389,16 @@
   };
 
   // After any action: a scene whose panel was open and no longer is (▶ off, a panel's ✕, Hide, whatever route) is no longer
-  // shown as the place alone nor without its picture. `prev` is the state before the action.
+  // shown as the place alone. "No picture" is the GM's choice for the scene's note (#1003), not for whether it is up: it stays
+  // through a take-down, and ▶ puts the scene up without its picture again. `prev` is the state before the action.
   function settle(prev, s) {
     if (!isObj(s.scenes) || !isObj(prev && prev.panels)) return;
     for (const [key, c] of Object.entries(s.scenes)) {
-      if (!isObj(c) || !(c.alone || c.pictureOff)) continue;
+      if (!isObj(c) || !c.alone) continue;
       if (!isObj(prev.panels[key]) || prev.panels[key].open !== true) continue;
       if (isObj(s.panels) && isObj(s.panels[key]) && s.panels[key].open === true) continue;
       if (c.alone && isObj(s.panels) && isObj(s.panels[key])) { delete s.panels[key].pcsOff; delete s.panels[key].npcsOff; }
       c.alone = false;
-      c.pictureOff = false;
     }
   }
 

@@ -37,10 +37,11 @@ const path = require('node:path');
 const serve = require('../serve');
 const { readRunSheet, runSheetSettings } = require('./read');
 const { readRecord } = require('./read-record');
-const { connectionsOf } = require('./connections');
+const { connectionsOf, connectionsHtml, layoutOf } = require('./connections');
 const { buildIndex, stemName, stemOf } = require('./notes');
 const { searchVault, pictureFiles, keeperNote } = require('./search');
-const { keeperPictures, pickable, listedPath } = require('./keeper-pictures');
+const { keeperPictures, pickable, listedPath, wrapPublishes } = require('./keeper-pictures');
+const { loadManifest } = require('../manifest');
 const { loadPublishConfig } = require('../config');
 const { tableLogOf, stateIdOf, listSessions, pickSession } = require('./sessions');
 const { readTableLog } = require('./table-log');
@@ -68,6 +69,10 @@ const WEB_DIR = path.join(__dirname, 'web');
 // the player site's to-hit calculator, served to the GM page as the site ships it (Task 24)
 const TOHIT_JS = path.join(__dirname, '..', '..', 'js', 'gurps-tohit.js');
 const TOHIT_CSS = path.join(__dirname, '..', '..', 'css', 'tohit.css');
+// A note's Connections are the player site's: its script and its block of the stylesheet, served as they are (#1022)
+const CX_JS = path.join(__dirname, '..', '..', 'js', 'connections.js');
+const SITE_CSS = path.join(__dirname, '..', '..', 'css', 'style.css');
+const connectionsCss = () => { const css = nodeFs.readFileSync(SITE_CSS, 'utf8'); return css.slice(css.indexOf('/* Connections */'), css.indexOf('/* end Connections */')); };
 const PLAYERS_DIR = path.join(WEB_DIR, 'players');
 const PICTURE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.avif': 'image/avif' };
 // What every players' route answers on any error: never the error's own words.
@@ -160,7 +165,7 @@ function createTableServer({ vaultPath, session, party = [], stateFile, stateId:
   // The players' half: its own stream clients, the last good view, and the picture ids of the current
   // view and the one before it (a picture asked for just as the view changed still serves).
   const playersClients = new Set();
-  const players = { view: null, json: null, pics: new Map(), before: new Map() };
+  const players = { view: null, json: null, pics: new Map(), before: new Map(), truths: new Map() };
   // the Map's sync (takeMapView): the GM's map's last view sent, and the players' copy's text it is checked against
   const mapSync = { view: null, json: null, file: null, mtime: 0, text: '' };
   const notices = [];
@@ -196,9 +201,12 @@ function createTableServer({ vaultPath, session, party = [], stateFile, stateId:
   function refreshPlayers() {
     if (closed) return;
     const pics = new Map();
-    const picId = (p) => {
+    const truths = new Map();
+    const picId = (p, unmasked = null) => {
       const id = crypto.createHash('sha256').update(`${serverId}\n${p}`).digest('hex').slice(0, 20);
       pics.set(id, p);
+      // a disguise's true face the GM's Unmask put on the screen (#1016): the one Keeper picture this view may serve
+      if (unmasked) truths.set(id, unmasked);
       return id;
     };
     let view;
@@ -224,6 +232,9 @@ function createTableServer({ vaultPath, session, party = [], stateFile, stateId:
     // the map taken down: its last view is forgotten, so the next Show the players sends the GM's view afresh
     if (store.get().state.mapUp !== true) mapSync.json = null;
     const text = JSON.stringify(view);
+    // the Unmask allowances belong to this build, kept or not: masked again with the same words and picture on screen, the
+    // old allowance must not stay live (#1016)
+    players.truths = truths;
     if (text === players.json) return;
     players.before = players.pics;
     players.pics = pics;
@@ -245,7 +256,10 @@ function createTableServer({ vaultPath, session, party = [], stateFile, stateId:
     // the site's own settings decide what a players' map shows; unreadable, no map is shown (as read.js has it)
     let config = null;
     try { config = loadPublishConfig(vaultPath, {}, () => {}, { quietStops: true, deps: vaultDeps }); } catch { config = null; }
-    const keeper = keeperPictures({ notes: idx, shown: config && model ? model.showableMaps || [] : [], config,
+    // the publish list as the site reads it; one that does not read leaves no Wrap-Up known to publish
+    let publishes = null;
+    if (config) { try { publishes = wrapPublishes({ config, manifest: loadManifest(vaultPath, { warn: () => {} }) }); } catch { publishes = null; } }
+    const keeper = keeperPictures({ notes: idx, shown: config && model ? model.showableMaps || [] : [], config, publishes,
       offered: model ? (model.showablePics || []).concat(Object.values(model.docNotes || {}).map((d) => d && d.portrait).filter(Boolean)) : [] });
     // the GM's never-show words (player_site.never_show), read with the same settings: the overlay refuses by them
     // and the campaign's picture (player_site.theme.campaign_image), for the players' screen with nothing up
@@ -800,7 +814,13 @@ function createTableServer({ vaultPath, session, party = [], stateFile, stateId:
     const canon = lastIndex && typeof lastIndex.pictureAt === 'function' ? lastIndex.pictureAt(rel) : null;
     const keeper = keeperOf(lastIndex, lastModel);
     // no index read yet means no Keeper set: refuse every picture until there is one (fail closed, on purpose)
-    if (!canon || !keeper || keeper.has(canon) || !pickable(canon)) { notFound(`${rel} is the Keeper's`); return; }
+    // the one exception (#1016): a disguise's true face the current view shows because the GM unmasked it. It lifts that
+    // note's own hold alone: a picture any other Keeper note or map holds too stays refused, and a true face nobody has
+    // unmasked in the current view is refused at once (a view later, the id of a masked-again face does not serve)
+    const lift = players.truths.get(id) || null;
+    const held = keeper ? keeper.has(canon) || keeper.truth(canon) : true;
+    const liftable = lift !== null && keeper.why(canon).every((n) => n === lift);
+    if (!canon || !keeper || (held && !liftable) || !pickable(canon)) { notFound(`${rel} is the Keeper's`); return; }
     let data;
     try {
       // the same identity the index gave (the real path, as the disk spells it), checked again at the moment of serving
@@ -980,6 +1000,8 @@ function createTableServer({ vaultPath, session, party = [], stateFile, stateId:
     // The GURPS to-hit calculator (Task 24, D7): the site's own script as it is, its styles with the narrow copy, and
     // the data blocks, a PC's from the sheet or a typed skill's. GURPS vaults only; never sent to the players' screen.
     { method: 'GET', path: '/tohit/gurps-tohit.js', handle: (req, res) => sendFile(res, nodeFs.readFileSync(TOHIT_JS, 'utf8'), 'text/javascript; charset=utf-8') },
+    { method: 'GET', path: '/cx/connections.js', handle: (req, res) => sendFile(res, nodeFs.readFileSync(CX_JS, 'utf8'), 'text/javascript; charset=utf-8') },
+    { method: 'GET', path: '/cx/connections.css', handle: (req, res) => sendFile(res, connectionsCss(), 'text/css; charset=utf-8') },
     { method: 'GET', path: '/tohit/tohit.css', handle: (req, res) => sendFile(res, servedCss(nodeFs.readFileSync(TOHIT_CSS, 'utf8')), 'text/css; charset=utf-8') },
     {
       method: 'GET',
@@ -992,7 +1014,7 @@ function createTableServer({ vaultPath, session, party = [], stateFile, stateId:
         // one PC's block, by its note: only a PC of tonight's party
         if (pc !== null) {
           const p = (m.pcs || []).find((x) => x.note === pc);
-          const data = p ? pcTohit(idx, p.note, { campaignId: slugify(m.campaign || 'campaign'), pcSlug: pcLiveKey(idx.read(p.note).fm, p.name) }) : null;
+          const data = p ? pcTohit(idx, p.note, { campaignId: slugify(m.campaign || 'campaign'), pcSlug: pcLiveKey(idx.read(p.note).fm, stemName(p.note)) }) : null;
           if (!data) { json(res, 404, { error: 'no attack on that sheet' }); return; }
           json(res, 200, { data });
           return;
@@ -1083,9 +1105,11 @@ function createTableServer({ vaultPath, session, party = [], stateFile, stateId:
         const name = idx.nameOf(p) || stemName(p);
         // its connections, as the player site's entity page groups them (#915), the GM's whole view; built once an index
         let connections = null;
+        let connectionsMarkup = '';
         try {
           if (!connCache.has(idx)) connCache.set(idx, connectionsOf(idx));
           connections = connCache.get(idx)(p);
+          if (connections) connectionsMarkup = connectionsHtml(connections, layoutOf((readSettings({ vaultPath: vaultRoot, deps: vaultDeps }) || {}).values));
         } catch (err) { log(`run sheet: connections for ${p} could not be worked out (${String(err.message).split('\n')[0]})`); }
         // a person's own `location` field, read-only, as the note says it (it can be stale): "the note says: last at X"
         let location = null;
@@ -1099,7 +1123,7 @@ function createTableServer({ vaultPath, session, party = [], stateFile, stateId:
             location = { path: at, name: at ? (idx.nameOf(at) || stemName(at)) : target };
           }
         }
-        json(res, 200, { path: p, name, type: String(fm.type || ''), portrait: idx.portrait(p), withheld: isWithheld(fm), keeper: keeperNote(fm, p), html: toHtml(body, idx), connections, location });
+        json(res, 200, { path: p, name, type: String(fm.type || ''), portrait: idx.portrait(p), withheld: isWithheld(fm), keeper: keeperNote(fm, p), html: toHtml(body, idx), connections, connectionsHtml: connectionsMarkup, location });
       },
     },
     {

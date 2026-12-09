@@ -585,6 +585,18 @@ describe('run sheet state', () => {
     assert.strictEqual(un.jots.length, 1);
   });
 
+  // #1028: tab B's delete reaches a restarted server before tab A replays the add it was answered for, but never saved
+  it('a jot removed before its add arrives stays removed when the add is replayed', () => {
+    const add = { type: 'jot', id: 'tabA-1', beat: null, spot: null, text: 'lost in the crash' };
+    const s = RS.reduce(fresh(), { type: 'unjot', id: 'tabB-1', jot: 'tabA-1' }, at(0));
+    const back = RS.reduce(s, add, at(1));
+    assert.deepStrictEqual(back.jots, [], 'the replayed add is dropped');
+    // the usual order is unchanged: an add, then its removal
+    const both = RS.reduce(RS.reduce(fresh(), add, at(0)), { type: 'unjot', id: 'tabB-1', jot: 'tabA-1' }, at(1));
+    assert.deepStrictEqual(both.jots, []);
+    assert.strictEqual(both.applied.filter((x) => x === 'tabA-1').length, 1, 'the add\'s id is kept once');
+  });
+
   it('long rest sets every vitals row to max', () => {
     const s = run([{ type: 'endSet', vitals: { [ADA]: { hp: 3, conditions: 'prone' } } }, { type: 'longRest' }]);
     const d = RS.derive(model, s);
@@ -1172,5 +1184,18 @@ describe('the session title', () => {
     assert.strictEqual(up.title, 'The Lamp Fair');
     assert.deepStrictEqual(up.filed, saved.filed);
     assert.doesNotThrow(() => RS.derive(model, up));
+  });
+
+  it('#986: a saved fight row with a stale note path and the old file-words name finds its PC, not another PC\'s own name', () => {
+    const A = 'Characters/PCs/Adrien_de_Montferrand.md';
+    const B = 'Characters/PCs/Other_Man.md';
+    const m = { pcs: [{ note: A, name: 'Viscount Adrien de Montferrand', hpMax: 20, hpNow: 20 }, { note: B, name: 'Adrien de Montferrand', hpMax: 9, hpNow: 9 }], beats: [], companions: [], notes: {}, cast: [] };
+    const s = RS.emptyState({ stateId: 's', session: 'x', plan: null });
+    s.fight = { id: 'f1', started: true, round: 1, rows: [{ id: 'r1', kind: 'pc', note: 'Gone/Path.md', name: 'Adrien_de_Montferrand', hp: 15, max: 20, start: { hp: 20, max: 20 }, in: true }] };
+    const d = RS.derive(m, s);
+    const v = (note) => d.vitals.find((x) => x.rowId === note);
+    assert.deepStrictEqual([v(A).hp, v(A).source], [15, 'fight']);
+    assert.deepStrictEqual([v(B).hp, v(B).source], [9, 'note']);
+    assert.ok(!d.fight.view.rows[0].gone);
   });
 });

@@ -34,8 +34,10 @@ found by heading path; no need to read the note first), and on the
 export path `names` (`references/gmassistant-export.md`). A body line
 that starts `===` is written `\===`. Blocks run in order, so a later
 one may use what an earlier one makes. Step 5b reads the files
-together, in order, as one batch, shows the GM the whole of it once
-and writes it once.
+together, in order, as one batch, checks it once and writes it once:
+the batch saves writing, it is not a review for the GM. Every batch
+this skill runs, a small second one included, is `vw batch --wrapup
+"<wrap-up>" ...`, so the run sheet's Touched list leaves wrap-up work out.
 
 **Session index:** the batch's first block stamps it:
 
@@ -80,12 +82,19 @@ name unless a note has it (a place called Quay): then the file name a
 `entities` (the ones marked hidden to `hidden`), the place to
 `locations` (`--place` for a hub place), `made_at: table`; `things`
 (items, maps, handouts mixed) sorted into `entities`/`maps`/`handouts`
-by reading each note. A scene listed as "already a note, update it"
+by reading each note; add `--no-picture` when its line says `no picture`. A scene listed as "already a note, update it"
 (then its path) was saved and changed since: no `scene-new`, only
 `=== scene-package --scene "<that path>"` with its package (`--place
 "<its place>"` when it says "at its place"), the people
 not marked hidden also in `unhide`, and `--replace-backdrop` when it
-lists a backdrop (the one set at the table wins).
+lists a backdrop (the one set at the table wins), or
+`--no-picture` when it says `no picture` (the GM took the picture
+off: the note's `no_picture` is set and its backdrop emptied), or
+`--picture-back` when it says `picture back` (the GM put the place's
+picture back: `no_picture` is cleared; a `backdrop:` on that line goes
+in the package, so the picture chosen is kept). Such a line names a prep
+scene's note too (a hub spot with no Place note gives its name after
+`place:`, which `--place` takes), with nothing else to write.
 A scene there with no `place:` that says `a new place` (or whose name
 a `- New place: <name>` line under `Improvised beats` also gives) is a
 typed new scene: offer
@@ -112,7 +121,7 @@ story calls for. `##` is for players and keeps every deeper heading
 sent after it in that block, up to one the template names; everything
 else at `###` or below goes under GM Notes. So send Keeper sections
 first or in a block of their own. "players will see this" rows name
-what players can read: in the review, point out any new section or
+what players can read: in the report after the write, point out any new section or
 sub-section for players the template lacks that the GM did not ask
 for.
 
@@ -183,8 +192,8 @@ scene up`, are a hint of where things stood, never
 where the session ended: read the play notes for the ending, and ask
 the GM only where nothing says. `Thread moves` are the GM's own clicks
 (Close, Park, Wake): step 5 writes them. `Threads in play tonight` is
-a hint (step 5), never proof that anything happened. Step 5b's review names each
-disagreement with both versions and which won.
+a hint (step 5), never proof that anything happened. The report after
+step 5b's write names each disagreement with both versions and which won.
 Read the PC roster and the session's Plan for planned-vs-actual.
 `gma plan-check <plan> --inventory` gives per-section status and
 word counts but not scene titles — open the plan body for those.
@@ -314,7 +323,7 @@ the narrative. Apply the house rules as you would the book.
    figure itself (`xp=1200`, `cp=7`), so a rerun of the batch never
    adds the award twice. A sheet with no such
    row (or words in it) gets a WARNING and is left alone: put the award
-   in that PC's Carry-Forward in the Wrap-Up and name it in the review
+   in that PC's Carry-Forward in the Wrap-Up and name it in the report
    (never in the PC's `## Notes`, which skills never touch). CoC and
    Forged in the Dark have no award (End of night shows only a
    reminder): write nothing. Never ask the GM about an award.
@@ -323,7 +332,7 @@ the narrative. Apply the house rules as you would the book.
    Wound. Wrap-up writes none of them to a PC's note, from the Table
    Log, the Play Notes or anywhere else: no `=== sheet` key for them
    and no figure or `Condition` in the Current Status. Read the PC's note, and list in
-   5b's review, as information, each figure in the Table Log's
+   the report after 5b's write, as information, each figure in the Table Log's
    `Vitals at the end` that differs from the sheet's (`Sela: the Table
    Log has HP 3/12 after the fight; her sheet has 8/12`). Never ask the
    GM about one, and put none on the Keeper Checklist or any other
@@ -332,7 +341,7 @@ the narrative. Apply the house rules as you would the book.
    `Carrying` of whoever got it, from the Play Notes (and an older
    Table Log's `Loot`), in a PC's `=== status` block.
 
-Each PC's refreshed fields show in full in step 5b's review; write
+Each PC's changed fields show in the report after step 5b's write; write
 no receipt into the Wrap-Up — the PC sheet is the record.
 
 ### 4. Update the World
@@ -450,8 +459,8 @@ locations and NPC relationships when creating entities.
   vault copy lacks one — linked from the Wrap-Up (its Memorable Moments
   bullet, or the recap line that tells it).
 
-Every note this step creates or changes shows in step 5b's review:
-no separate receipts, and the Wrap-Up only wiki-links entities.
+Every note this step creates or changes shows in the report after
+step 5b's write: no separate receipts, and the Wrap-Up only wiki-links entities.
 
 ### 4b. Update Campaign Overview
 
@@ -476,7 +485,7 @@ Arc` that still opens "Not yet begun." gets a `=== section
 place of those three words, two sentences from the Handoff (where
 things stand, the live tension), written for the players since the
 section publishes; then the rest of the section exactly as it is.
-5b shows it for the GM's yes.
+The report after 5b's write quotes it.
 
 ### 4c. World Fact Scan
 
@@ -517,27 +526,33 @@ night's notes (else "closed at the table" or "left behind at the
 table"). A line ending `(hidden)` is a hidden thread the tool will not
 touch: a hand edit after step 5b, its hidden markers kept. A row the
 tool refuses (the thread already moved or reworded) comes out of the
-block, and 5b's review says so. Reconcile (step 6) closes and parks the rest. If the
+block, and the report after 5b's write says so. Reconcile (step 6) closes and parks the rest. If the
 notes don't show what the players enjoyed, ask the GM once. Whatever an older vault template copy says:
 Skipped Prep lists every planned scene and clue that didn't fire,
 with what the players still need; Pending Consequences are decisions
 whose effects haven't landed; Advancement records what the sheet or
 notes show, never awards.
 
-### 5b. Review and write
+### 5b. Write and report
 
-Run `vw batch <file1> <file2> ...` (a dry run). Show the GM one review, note by
-note: what each block creates or changes; in full the recap, any
-paused scene's snapshot and each PC's refreshed fields; a line for
-the rest of what goes in; point out any HINT or WARNING row and
-any player-facing section the template lacks. A refusal names every
+Run `vw batch --wrapup "<wrap-up>" <file1> <file2> ...` (a dry run). The dry run catches
+refusals and errors before anything is written; it is not a review,
+so don't show it to the GM or wait for a yes. A refusal names every
 block at fault: fix those blocks with a small edit to their file and
-run again; never rewrite a whole file. The GM wants changes: edit those
-blocks and show them again. Wants some for later: `--skip N,M` now,
-`--only N,M` when ready; doesn't want one at all: delete it from its
-file. On yes: the same command with `--write`,
-once. It writes every block or none, then runs the frontmatter,
-relationships, pc-body and wrapup checks on the notes it wrote.
+run again; never rewrite a whole file. Stop for the GM only on a
+question that is theirs: a HINT row that needs a choice, records that
+disagree where this skill says the GM picks, a detail a player owns.
+Ask those together, edit the blocks they change, and go on. Blocks
+the GM asked to hold back: `--skip N,M` now, `--only N,M` when ready.
+When the dry run is clean, write at once: the same command with
+`--write`, once. It writes every block or none, then runs the
+frontmatter, relationships, pc-body and wrapup checks on the notes it
+wrote.
+
+Then report what went in, note by note: in full the recap and any
+paused scene's snapshot; each PC's changed fields; a line for the
+rest; any WARNING row and any player-facing section the template
+lacks. A change the GM asks for then is a small second batch.
 
 Fix every ERROR those checks print (a small second batch, or an edit
 for frontmatter). With moments on, also run `gma moments <vault>
@@ -556,7 +571,7 @@ prints them). Leave any other tone WARNING to campaign-qa; never run
 
 A session played from the record (no Plan) is filed under the date
 it was played (`Session 18 - 5 Dec 2026`). While its title is still
-that date, propose one from what happened in the review: a few words, in the manner of the campaign's
+that date, propose one from what happened in the report after the write: a few words, in the manner of the campaign's
 other session titles. On the GM's yes, after the write, rename the
 index and each play record beside it (`- Play Notes`, `- Table Log`,
 `- Export`) with `gma relink <vault> "<old path>" "<new name>"`, a
@@ -578,11 +593,19 @@ note edited by hand after it. On a `# warning: --also` line, fix that path and r
 scan again. On "no publish list", skip this step silently;
 on "could not ask the publish tool", tell the GM the reason and skip.
 From the Play Notes, the Wrap-Up and the recap (and a Table Log's
-`Unmasked this session` and `Handouts handed over`), propose one list of
-what came out: people, places and things met or learned of; secrets
+`Unmasked this session` and `Handouts handed over`, and the people on its
+`Log`'s `Shown:` lines, whom the GM put on the players' screen), propose
+one list of what came out: people, places and things met or learned of; secrets
 now known, by page, from the scan's hidden parts; clues found; props
 handed over or shown; places visited. Never propose from the Plan or
 a scene note (a paused scene's unplayed part stays hidden).
+A `Shown:` name is only a candidate for that list: match it to its note by
+name, and let the GM confirm it before it counts as revealed (the scan
+reads the line as proof they were met, so `reveal --publish` accepts the
+confirmed person). Nothing shown is marked revealed on its own.
+A row marked `encountered` is one the party met: propose it even when it
+says `publish: false` from prep; `reveal --publish` clears that flag. A row that says `pinned hidden`
+(`keep_hidden: true`, the GM's own pin) is never proposed.
 The GM picks all, some or none; nothing changes until they confirm.
 Then rewrite (a small second batch, or an edit) any Narrative Recap,
 Campaign Log or Timeline line this run wrote that states what they
@@ -634,6 +657,8 @@ else.
 ### 7. Pictures
 
 Only if the version check printed `# pictures on:`, then once everything above is done and reported, follow "When no one asked" in `gma llms image` for the notes this session created and the session's big moments.
+
+If it printed `# pictures ask:`, end the report with one question: this vault uses pictures but has no picture source saved, so who draws this session's pictures: codex, self or service? Draw nothing until the GM answers; then follow `gma llms image` as an asked-for run for the pictures above.
 
 If it printed `# pictures off:` instead, end the report with one line, not a question: this session has no scene pictures because drawing without asking is off; say "draw them" for this session's pictures, or ask to turn drawing without asking on for every session. Draw nothing unless the GM then asks; on "draw them", follow `gma llms image` as an asked-for run (no `--unprompted`) for the same pictures as above: the session's big moments and the notes it created that have none.
 

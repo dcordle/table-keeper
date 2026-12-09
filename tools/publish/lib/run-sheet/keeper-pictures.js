@@ -1,12 +1,15 @@
 'use strict';
 // The Keeper's pictures: the plates the players' screen and the Find box must never show.
-// The rule (one place, so it can be replaced whole): the plate (portrait or embeds) of a `doc_type: map` note that is
-// a GM half (any `player_version`, or named `X (GM)`) or a map the site does not publish, minus the pictures a players'
-// map shows in its player-visible parts (its portrait and the embeds outside its gm-only fences).
+// The map rule is the shared one, lib/keeper-pictures.js (the leak check uses it too): the plate (portrait or embeds) of
+// a `doc_type: map` note that is a GM half (any `player_version`, or named `X (GM)`) or a map the site does not
+// publish, minus the pictures a players' map shows in its player-visible parts. This file reads it with the index's
+// picture identities and adds what only the Stage holds: the parts of a shown map the players do not read, pictures only
+// Keeper notes embed (withheld, reference, GM papers), a disguise's true face. It holds at least what the leak check does.
 //
 // keeperPictures({ notes, shown }) -> { has(pic), why(pic), pictures }
 //   notes: the run sheet's notes index (notes.js `buildIndex`): notes(), read(p) -> { fm, body }, portrait(p),
 //          picture(name). Walked once per call, so the caller builds this once per index, never per request.
+//   publishes: wrapPublishes({ config, manifest }), the site's own publication decision; the Wrap-Up exemption needs it.
 //   config: the player site's publish settings (config.js loadPublishConfig): exclude_sections, exclude_callouts,
 //          exclude_fields, overrides.fields. A shown map is read as the site shows it (processor.js: stubCut,
 //          playerSafeMarkdown, publishedFrontmatter); omitted, no section or field is hidden.
@@ -20,37 +23,20 @@
 //          Unmask shows it (players.js), never a picture Show, an offer or Find.
 //   pictures: the Set of those paths.
 
-const { playerSafeMarkdown, stubCut, publishMode, publishedFrontmatter, isWithheld } = require('../processor');
+const { isWithheld } = require('../processor');
 const { splitGm } = require('./beats');
+const { keeperPictures: mapPlates, pictureRefs } = require('../keeper-pictures');
+const { decidePage, publishesPage } = require('../publish-decision');
+const { WRAP_UP_TYPES } = require('../shared-lists');
+const { mapFolder } = require('../scanner');
 
 const PICTURE = /\.(jpe?g|png|webp|gif|svg|avif)$/i;
-const EMBED = /!\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
 const GM_SUFFIX = /\s*\(GM\)\s*$/i;
 // Plans, sessions, wrap-ups, chapters and the campaign note are the Keeper's own papers.
 const GM_PAPERS = /^(plan|session|wrap|chapter|campaign)/;
 const lc = (v) => String(v == null ? '' : v).trim().toLowerCase();
 const stemOf = (p) => String(p || '').split('/').pop().replace(/\.md$/i, '');
 
-const MD_IMAGE = /!\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
-// An `<img>` tag whole (a quoted value may hold a `>`), then its attributes one by one, so `src` is read only as an
-// attribute of its own: never from inside another attribute's quoted value (`alt="src=x.png"`) nor as the tail of `data-src`.
-const IMG_TAG = /<img\b((?:[^>"']|"[^"]*"|'[^']*')*)(?:>|$)/gi;
-const ATTR = /([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
-// The plainer reading too, a `src` anywhere in the tag: a stray quote (`alt=don't`) throws the attribute reading off, and
-// a hold must fail closed, so every picture either reading finds is held (PRENTICE review)
-const HTML_IMAGE = /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
-function imgSrcs(text) {
-  const out = new Set();
-  for (const tag of text.matchAll(IMG_TAG)) {
-    for (const a of tag[1].matchAll(ATTR)) {
-      if (a[1].toLowerCase() === 'src') out.add(a[2] ?? a[3] ?? a[4]);
-    }
-  }
-  for (const m of text.matchAll(HTML_IMAGE)) out.add(m[1] ?? m[2] ?? m[3]);
-  return out;
-}
-// The picture names a text embeds, in every syntax a note is read in: `![[wikilink]]`, `![alt](path)` and `<img src>`.
-// A web address is no vault picture.
 // The files an embed in note `from` names, as the index's identities (notes.js `picturesFor`: by vault path, by path
 // from the note's folder, else by name), so a Keeper hold covers every file the embed could open.
 function refPictures(index, name, from) {
@@ -58,22 +44,14 @@ function refPictures(index, name, from) {
   const pic = index.picture(name);
   return pic ? [pic] : [];
 }
-function pictureRefs(text) {
-  const out = [];
-  const src = String(text || '');
-  for (const m of src.matchAll(EMBED)) out.push(m[1].trim());
-  const local = (raw) => {
-    let r = String(raw || '').trim().replace(/^<|>$/g, '').split(/[?#]/)[0];
-    if (!r || /^[a-z][a-z0-9+.-]*:/i.test(r) || r.startsWith('//')) return;
-    try { r = decodeURIComponent(r); } catch { /* as written */ }
-    // `../_attachments/x.png` from a note's folder: kept as written, the index finds it from the note's folder too
-    out.push(r);
-  };
-  for (const m of src.matchAll(MD_IMAGE)) local(m[1]);
-  for (const v of imgSrcs(src)) local(v);
-  return out.filter((n) => PICTURE.test(n));
+// Whether the site publishes a note, by its own decision (publish-decision.js decidePage: the publish list, withheld,
+// status, folder map), never a rule written again here. `config` is the site's publish settings, `manifest` its publish
+// list (null: none). Used for the Wrap-Up exemption below; without it nothing is exempted.
+function wrapPublishes({ config, manifest }) {
+  const map = config && config.folder_map && typeof config.folder_map === 'object' ? config.folder_map : {};
+  const mapped = (rel) => !Object.keys(map).length || !rel.includes('/') || mapFolder(rel.slice(0, rel.lastIndexOf('/')), map) !== null;
+  return (rel, fm) => publishesPage(decidePage({ rel, frontmatter: fm || {} }, { rel, publishConfig: config || {}, manifest: manifest || null, folderMapped: mapped(rel) }));
 }
-
 const isMap = (fm) => lc(fm.doc_type) === 'map';
 // A note the players must not see: withheld, a Keeper reference, a map's GM half, or one of the GM's own papers.
 // (An unpublished scene note is none of these: it embeds player-safe place pictures.)
@@ -98,7 +76,7 @@ function embedsOf(index) {
   const byNote = new Map(); // note path -> [picture path]
   for (const p of index.notes()) {
     const { fm, body } = index.read(p);
-    const info = { note: p, keeper: keeperNote(fm, p), map: isMap(fm || {}), paper: GM_PAPERS.test(lc((fm || {}).type)) };
+    const info = { note: p, keeper: keeperNote(fm, p), map: isMap(fm || {}), paper: GM_PAPERS.test(lc((fm || {}).type)), withheld: isWithheld(fm || {}) };
     const pics = new Set();
     const faces = new Set(); // a withheld place's own `portrait`: the GM's act of putting the place up reveals it
     const truths = new Set(); // a disguise's `unmasked_portrait`: shown only by the GM's Unmask, never as a picture
@@ -133,58 +111,71 @@ function embedsOf(index) {
   return got;
 }
 
-function keeperPictures({ notes, shown, config, offered } = {}) {
+function keeperPictures({ notes, shown, config, offered, publishes } = {}) {
   const showable = new Set(shown || []);
   const offeredSet = new Set(offered || []);
   const cfg = config || {};
+  const add = (map, pic, p) => { if (!map.has(pic)) map.set(pic, []); map.get(pic).push(p); };
+  // The map rule is the shared one (lib/keeper-pictures.js, which the leak check uses): the plate (portrait or embeds)
+  // of a GM half or of a map the site does not publish, and what a players' map shows. Read here with the index's own
+  // picture identities (a bare embed is every file it could open; a list of notes it cannot resolve holds nothing).
   const hard = new Map(); // picture path -> GM-half and unpublished maps whose plate it is
   const soft = new Map(); // picture path -> shown maps' plate parts the players do not read
-  const openEmbeds = new Set(); // pictures a players' map shows in its player-visible reading
-  const openFaces = new Set(); // a players' map's portrait the site keeps
-  const add = (map, pic, p) => { if (!map.has(pic)) map.set(pic, []); map.get(pic).push(p); };
-  // `sure`: only an embed that names one file (one that could mean two frees neither, fail closed)
-  const bodyEmbeds = (index, body, from, sure = false) => {
-    const out = new Set();
-    for (const name of pictureRefs(body)) {
-      const pics = refPictures(index, name, from);
-      if (!sure || pics.length === 1) for (const pic of pics) out.add(pic);
-    }
-    return out;
-  };
+  let openEmbeds = new Set(); // pictures a players' map shows in its player-visible reading
+  let openFaces = new Set(); // a players' map's portrait the site keeps
   if (notes) {
-    for (const p of notes.notes()) {
-      const { fm, body } = notes.read(p);
-      const f = fm || {};
-      if (lc(f.doc_type) !== 'map') continue;
-      const face = notes.portrait(p);
-      const gmHalf = Boolean(f.player_version) || GM_SUFFIX.test(stemOf(p));
-      if (gmHalf || !showable.has(p)) {
-        for (const pic of bodyEmbeds(notes, body, p)) add(hard, pic, p);
-        if (face) add(hard, face, p);
-        continue;
-      }
-      // a players' map as the site shows it: a stub cut to its named sections, then the one strip chain (gm-only,
-      // callouts, excluded sections); its portrait unless publish_exclude_fields (or exclude_fields) drops it
-      const rules = { excludeSections: cfg.exclude_sections, excludeCallouts: cfg.exclude_callouts, frontmatter: f };
-      const mine = String(body || '').replace(/\r\n?/g, '\n');
-      const cut = publishMode(f) === 'stub'
-        ? stubCut(mine, Array.isArray(f.publish_include_sections) ? f.publish_include_sections : [], rules).text : mine;
-      const read = playerSafeMarkdown(cut, rules).text;
-      const seen = bodyEmbeds(notes, read, p, true);
-      for (const pic of seen) openEmbeds.add(pic);
-      for (const pic of bodyEmbeds(notes, body, p)) if (!seen.has(pic)) add(soft, pic, p);
-      if (face) {
-        const kept = Object.prototype.hasOwnProperty.call(publishedFrontmatter(f, cfg.exclude_fields || [], ((cfg.overrides || {}).fields || {})[p] || {}), 'portrait');
-        if (kept) openFaces.add(face); else add(soft, face, p);
-      }
-    }
+    const faceOf = new Map();
+    const shared = mapPlates({
+      notes: notes.notes().map((rel) => { const { fm, body } = notes.read(rel); return { rel, frontmatter: fm || {}, markdown: body }; }),
+      shown: (rel) => showable.has(rel),
+      rules: { excludeSections: cfg.exclude_sections, excludeCallouts: cfg.exclude_callouts, excludeFields: cfg.exclude_fields || [], fieldOverrides: (cfg.overrides || {}).fields || {} },
+      identity: {
+        body: (name, from) => refPictures(notes, name, from),
+        // the index's reading of the portrait field (once per note: it warns of one it cannot find), when the note shows one
+        portrait: (rel, fm) => {
+          if (!fm || fm.portrait === undefined || fm.portrait === null || fm.portrait === '') return [];
+          if (!faceOf.has(rel)) { const f = notes.portrait(rel); faceOf.set(rel, f ? [f] : []); }
+          return faceOf.get(rel);
+        },
+      },
+    });
+    for (const [pic, by] of shared.detail.hard) for (const n of by) add(hard, pic, n);
+    for (const [pic, by] of shared.detail.soft) for (const n of by) add(soft, pic, n);
+    openEmbeds = shared.detail.embeds;
+    openFaces = shared.detail.faces;
   }
   // and a picture only Keeper notes embed (the same rule Find marks by)
   // A withheld place's own portrait is the exception (Ant, Task 7: a backdrop is only ever set by the GM's own act, and
   // that act is the reveal): a picture that is a withheld note's own face is not held here, though Find still marks it.
+  // A Wrap-Up is one of the GM's papers, but the site publishes its recap on the Story page (#1043): a picture it shows
+  // there, read as the site reads it (hidden sections, callouts, gm-only fences and comments out), is the site's, and the
+  // GM-paper hold never keeps it. Its hidden parts, and a Wrap-Up that does not publish, stay held.
+  // Only with the site's settings and its publication decision in hand (`publishes`): an unreadable settings file, or no
+  // decision, frees nothing. Only the picture the site resolves for a `![[name]]` embed is freed (notes.picture, the
+  // site's own attachment lookup), never every file the name could open.
+  const wrapShown = new Set();
+  if (notes && config && typeof publishes === 'function') {
+    const { readerView } = require('../site-doctor');
+    for (const p of notes.notes()) {
+      const { fm, body } = notes.read(p);
+      if (!WRAP_UP_TYPES.has(lc((fm || {}).type)) || !publishes(p, fm || {})) continue;
+      let text;
+      try {
+        text = readerView({ markdown: body || '', frontmatter: fm || {} }, { exclude_sections: [], exclude_callouts: [], exclude_fields: [], ...config }, { rel: p }).safe.text;
+      } catch { continue; } // the site's reading could not be made: the hold stands
+      for (const m of text.matchAll(/!\[\[([^\]|#]+?)(?:\|[^\]]*)?\]\]/g)) {
+        const name = m[1].trim();
+        if (name.includes('/') || name.includes('\\') || !PICTURE.test(name)) continue;
+        const pic = notes.picture(name);
+        if (pic) wrapShown.add(pic);
+      }
+    }
+  }
   if (notes) {
     for (const [pic, by] of embedsOf(notes).byPic) {
       if (by.some((e) => e.face) || !keeperPicture(by)) continue;
+      // a picture a published Wrap-Up shows is freed from the GM-paper hold alone, as an offered one is
+      if (wrapShown.has(pic) && by.every((e) => e.paper && !e.withheld)) continue;
       // an offered picture is freed from the GM-paper hold alone (only the Plan or a session embeds it), never from a
       // Keeper map's, a withheld note's or a reference's
       if (offeredSet.has(pic) && by.every((e) => e.paper)) continue;
@@ -219,4 +210,4 @@ const listedPath = (id) => (typeof id === 'string' && id && !id.includes('/') ? 
 const pickable = (p) => typeof p === 'string' && PICTURE.test(p) && !p.includes('\0') && !p.includes('\\')
   && !p.split('/').some((s) => s.toLowerCase() === '_meta');
 
-module.exports = { keeperPictures, pickable, listedPath, keeperNote, keeperPicture, embedsOf, pictureRefs, GM_PAPERS };
+module.exports = { keeperPictures, wrapPublishes, pickable, listedPath, keeperNote, keeperPicture, embedsOf, pictureRefs, GM_PAPERS };

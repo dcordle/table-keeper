@@ -500,7 +500,11 @@ never removes, but unhide takes its people off hidden (with
 place's shown, so it stays hidden at the others). A list is
 written in block form (items kept verbatim; a flow list or a
 comment on its key is not kept). An existing backdrop is kept
-unless --replace-backdrop. A note sharing its name with
+unless --replace-backdrop. --no-picture (the Stage's "No
+picture"; not with a backdrop in the JSON) sets the note's
+no_picture: true and empties its backdrop; --picture-back ("Back
+to the place") sets it false, only where it was true. A note
+sharing its name with
 another keeps its folder in the link ([[Folder/Name]]).
 Refused, nothing written: a field it writes using a YAML
 anchor or alias, or in a shape it cannot rewrite (a list as
@@ -519,6 +523,8 @@ Several writes at once: put this as a '=== scene-package ...' block in `gma vaul
 | `--scene` | `SCENE` | the scene note's name, or its vault-relative path |
 | `--place` | `PLACE` | a hub scene's place note |
 | `--replace-backdrop` |  | set the backdrop even when the note has another (default: the one there is kept) |
+| `--no-picture` |  | the Stage's "No picture": set no_picture: true and empty the backdrop; with --place, that place's |
+| `--picture-back` |  | the Stage's "Back to the place": clear no_picture (with --place, that place's) |
 | `--write` |  | write it (default: preview) |
 <!-- END GENERATED -->
 
@@ -790,6 +796,7 @@ relationships, pc-body and wrapup checks on what it wrote.
 |---|---|---|
 | `<file>` |  | the batch file(s), read in order as one batch; - for stdin |
 | `--write` |  | write it (default: preview) |
+| `--wrapup` | `WRAPUP` | this batch belongs to that Wrap-Up (a fix after the wrap-up, a small second batch): its notes are not logged as touched for the next night's prep |
 | `--skip` | `N,M` | leave these blocks out, for later |
 | `--only` | `N,M` | write only these blocks |
 <!-- END GENERATED -->
