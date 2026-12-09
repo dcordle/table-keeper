@@ -15,6 +15,7 @@ const { createTableServer, listenLocal } = require('../lib/run-sheet/server');
 const { listSessions, pickSession, stateFileFor } = require('../lib/run-sheet/sessions');
 const { browserSkip } = require('./helpers/browser');
 const { withPage } = require('./helpers/cdp');
+const SP = require('./helpers/stage-page');
 const { copyFixture, removeFixture } = require('./helpers/systems-fixture');
 const { copyRecordFixture } = require('./helpers/record-fixture');
 const RS = require('../lib/run-sheet/web/state');
@@ -70,13 +71,20 @@ const visible = (page, sel) => page.evaluate(`(() => { const e = document.queryS
 const width = (page, sel) => page.evaluate(`document.querySelector(${q(sel)}).getBoundingClientRect().width`);
 // a real click once the target is under its own centre and has stopped moving: on a slow machine a redraw or a layout
 // still settling can leave it covered or moving for a moment (macOS CI missed a click so)
+// The point is checked once more just before the press: if something covers it then, the press waits for the target again
+// rather than land on the cover
 async function tap(page, sel) {
-  await page.evaluate('window.__tapAt = null');
-  await page.waitFor(`(() => { const e = document.querySelector(${q(sel)}); if (!e) return false; e.scrollIntoView({ block: 'nearest' });
-    const r = e.getBoundingClientRect(); const k = ${q(sel)} + '@' + Math.round(r.x) + ',' + Math.round(r.y); const same = window.__tapAt === k; window.__tapAt = k;
-    const t = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return same && !!t && (t === e || e.contains(t)); })()`);
-  const r = await page.click(sel);
-  assert.ok(r.inView && r.hit, `click ${sel}: ${q(r)}`);
+  for (let tries = 0; ; tries += 1) {
+    await page.evaluate('window.__tapAt = null');
+    await page.waitFor(`(() => { const e = document.querySelector(${q(sel)}); if (!e) return false; e.scrollIntoView({ block: 'nearest' });
+      const r = e.getBoundingClientRect(); const k = ${q(sel)} + '@' + Math.round(r.x) + ',' + Math.round(r.y); const same = window.__tapAt === k; window.__tapAt = k;
+      const t = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return same && !!t && (t === e || e.contains(t)); })()`);
+    const at = await page.evaluate(`(() => { const e = document.querySelector(${q(sel)}); if (!e) return null; const r = e.getBoundingClientRect();
+      const x = r.x + r.width / 2; const y = r.y + r.height / 2; const t = document.elementFromPoint(x, y);
+      return { x, y, hit: !!t && (t === e || e.contains(t)), over: t ? t.tagName + (t.id ? '#' + t.id : '') + (t.className ? '.' + t.className : '') : null }; })()`);
+    if (at && at.hit) { await page.clickAt(at.x, at.y); return; }
+    assert.ok(tries < 10, `click ${sel}: covered at the press ${q(at)}`);
+  }
 }
 async function open(page, run) {
   await page.goto(`${run.base}/stage?probe=1`);
@@ -800,6 +808,7 @@ describe('the Stage details', { skip: browserSkip() }, () => {
       await page.waitFor(`!!document.querySelector(${q(landing)})`);
       assert.ok(await page.evaluate(`document.querySelector(${q(landing)}).classList.contains('on')`), 'the place is behind by default, outlined');
       assert.strictEqual((await page.evaluate(PROBE)).details.behind, 'Locations/The Landing.md');
+      await SP.settleOn(page, '#backQ');
       await tap(page, '#backQ');
       await page.type('fog');
       await page.waitFor('!!document.getElementById("dFound")');
@@ -830,6 +839,7 @@ describe('the Stage details', { skip: browserSkip() }, () => {
       await open(page, run);
       await choose(page, sc.key);
       await page.waitFor('!!document.getElementById("backQ")');
+      await SP.settleOn(page, '#backQ');
       await tap(page, '#backQ');
       await page.type('lamp');
       await page.waitFor(`!!document.querySelector('#dFound [data-back="Locations/The Lamp Room.md"]')`);
@@ -990,7 +1000,9 @@ describe('the Stage details', { skip: browserSkip() }, () => {
       await tap(page, `#dAddRes [data-unadd="Factions/The Silent Order.md"]`);
       await page.waitFor(`!document.querySelector('#dAddRes [data-unadd]') && !(${D}.groups.Organisations || []).length`);
       assert.deepStrictEqual(await inKind(page, 'Organisations'), []);
-      // a reload keeps every group (the page asks the search what each is)
+      // a reload keeps every group (the page asks the search what each is). The removal's save first: a reload with a save
+      // still pending opens the page's "leave the page?" prompt, and the reload hangs behind it (#1042, macOS CI)
+      await settled(page);
       await page.reload();
       await ready(page);
       await choose(page, sc.key);
@@ -1156,6 +1168,7 @@ describe('the Stage details', { skip: browserSkip() }, () => {
       await withPage({}, async (page) => {
         await open(page, run);
         await choose(page, sc.key);
+        await SP.settleOn(page, '#backQ');
         await tap(page, '#backQ');
         await page.type('fog');
         await page.waitFor('!!document.getElementById("dFound")');
@@ -1167,15 +1180,43 @@ describe('the Stage details', { skip: browserSkip() }, () => {
       });
     });
 
+    // #1041: "No picture" is on the scene's note, so a fresh Stage (no state yet) starts the scene without a picture
+    it('a scene whose note says no_picture opens with no picture, and ▶ puts it up bare; one without the mark is unchanged', async () => {
+      const edit = (marked) => (vault) => {
+        pictures(vault);
+        write(vault, 'Chapters/Chapter 1/Scenes/Quiet Landing.md', `---\ntype: scene\nchapter: "[[Chapter 1]]"\nstatus: planned\nlocations: ["[[The Landing]]"]\n${marked ? 'no_picture: true\n' : ''}---\n\nQuiet.\n`);
+      };
+      for (const marked of [true, false]) {
+        const run = await start('canticle', { edit: edit(marked) });
+        const sc = run.model.scenes.find((x) => x.sceneNote && /Quiet Landing\.md$/.test(x.sceneNote));
+        assert.strictEqual(sc.pictureOff, marked);
+        await withPage({}, async (page) => {
+          await open(page, run);
+          await choose(page, sc.key);
+          await page.waitFor(`!!document.getElementById(${marked ? '"dBackPlace"' : '"dNoPic"'})`);
+          assert.strictEqual((await page.evaluate(PROBE)).details.behind, marked ? null : 'Locations/The Landing.md');
+          await tap(page, '#dUp');
+          await page.waitFor(`!!document.querySelector('[data-down=${q(sc.key)}]')`);
+          await settled(page);
+          const st = await server(run);
+          assert.strictEqual(!!st.scenes[sc.key].pictureOff, marked);
+          assert.strictEqual(!!st.panels[sc.key].placeOff, marked, 'the players\' panel is without the place\'s picture only when the note says so');
+          assert.deepStrictEqual((await page.evaluate(PROBE)).errors, []);
+        });
+      }
+    });
+
     it('a person\'s portrait file is still offered when its note cannot go behind the scene', async () => {
       const run = await start('canticle', { edit: (vault) => { pictures(vault); write(vault, '_attachments/lamp-keeper.png', makePng(8, 8)); write(vault, 'Characters/NPCs/Lamp Keeper.md', '---\ntype: npc\nname: Lamp Keeper\nportrait: lamp-keeper.png\n---\n\n## Overview\n\nTends the light.\n'); } });
       const sc = run.model.scenes.find((x) => x.place === 'Locations/The Landing.md');
       await withPage({}, async (page) => {
         await open(page, run);
         await choose(page, sc.key);
+        await SP.settleOn(page, '#backQ');
         await tap(page, '#backQ');
         await page.type('lamp keeper');
-        await page.waitFor('!!document.getElementById("dFound")');
+        // the results for the whole name: a search that answers for the first letters draws its own results first
+        await page.waitFor('!!document.querySelector(\'#dFound [data-back$="lamp-keeper.png"]\')');
         await settled(page);
         const found = await page.evaluate('Array.from(document.querySelectorAll("#dFound [data-back]"), (b) => b.dataset.back)');
         assert.ok(found.some((p) => p.endsWith('lamp-keeper.png')), `the file stays offered: ${found}`);

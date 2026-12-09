@@ -231,6 +231,29 @@ describe('the run sheet runs a fight', { skip: browserSkip() }, () => {
     });
   });
 
+  it('Fight here on a fresh Stage in a scene marked no_picture opens its panel without the place\'s picture (#1041)', async () => {
+    const SCENE = 'Chapters/Chapter 1/Scenes/Midnight Peal.md';
+    const run = await start({ edit: (vault) => {
+      const f = path.join(vault, SCENE);
+      fs.writeFileSync(f, lf(fs.readFileSync(f, 'utf8')).replace('status: planned', 'status: planned\nno_picture: true'));
+    } });
+    const scene = run.model.scenes.find((x) => /Midnight Peal/.test(x.name || x.sceneNote || ''));
+    assert.ok(scene && scene.pictureOff === true, 'the model reads the mark');
+    assert.deepStrictEqual((await getState(run)).scenes || {}, {}, 'a fresh Stage: no scene entry yet');
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      await SP.openRunSheet(page, run);
+      // Fight here with nothing done to the scene first (All here, ▶ and every edit seed it): the fresh Stage's own path
+      await SP.selectScene(page, scene.key);
+      await click(page, '#dFight');
+      await until(page, 'p.fight');
+      await settled(page);
+      const st = await getState(run);
+      assert.strictEqual(st.scenes[scene.key].pictureOff, true, 'the scene was seeded before the fight');
+      assert.ok(st.panels[scene.key] && st.panels[scene.key].open, 'the fight opened the panel');
+      assert.strictEqual(st.panels[scene.key].placeOff, true, 'the place\'s picture stays off');
+    });
+  });
+
   it('Roll fills foes\' and allies\' boxes through the server, never PCs\'', async () => {
     const run = await start();
     await withPage({ width: 1449, height: 762 }, async (page) => {
@@ -829,6 +852,52 @@ describe('Undo for an add by name and for a group join (#841)', { skip: browserS
       p = await until(page, 'p.fight.groups.length === 1 && !p.fight.rows.some((r) => r.note === "Creatures/Cellar Rat.md")');
       assert.ok(!(rowOf(p, BEN) && rowOf(p, BEN).in), 'Ben is out of the fight again');
       assert.ok(!(await undos()).some((j) => j === group || j === drake), `neither add is left to undo: ${await undos()}`);
+      assert.deepStrictEqual(p.errors, []);
+    });
+  });
+});
+
+// #1010: one ⚔ Fight press brings each shown person in by a join of its own; the page offers one Undo for the press, kept
+// beside the Undo of any later add
+describe('one Undo for a whole Fight press (#1010)', { skip: browserSkip() }, () => {
+  it('Fight with several people shown shows one Undo, which takes all of them back; a later add keeps its own', async () => {
+    const run = await start();
+    const press = async (page, sel) => {
+      await page.evaluate(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: 'center' })`);
+      assert.ok((await page.click(sel)).hit, `the click lands on ${sel}`);
+    };
+    await withPage({ width: 1449, height: 762 }, async (page) => {
+      await SP.openRunSheet(page, run);
+      const [b1] = run.model.beats;
+      await SP.selectScene(page, b1.key);
+      await click(page, '#dUp');
+      await page.waitFor('!!document.querySelector("#dDown")');
+      // two people shown at the scene, as the GM's Show would leave them
+      for (const note of ['Creatures/Rime Imp.md', 'Creatures/Frost Wolf.md']) await sendOther(page, { type: 'sceneAdd', key: b1.key, note, kind: 'person' });
+      let p = await SP.startFightHere(page, b1.key, { planned: false });
+      const st = await getState(run);
+      const joins = st.events.filter((e) => e.fight && e.join);
+      assert.ok(joins.length >= 2, `Fight made ${joins.length} joins`);
+      assert.ok(joins.every((e) => e.press && e.press === joins[0].press), 'one press names them all');
+      const undos = () => page.evaluate('Array.from(document.querySelectorAll(".fjoins [data-fundo], .fjoins [data-fundopress]"), (b) => b.dataset.fundopress ? "press" : "join")');
+      assert.deepStrictEqual(await undos(), ['press'], 'one Undo for the press');
+      const had = p.fight.rows.length;
+      // a later add keeps its own Undo, newest first
+      await press(page, '#fAddName');
+      await page.type('Ice Drake');
+      await press(page, '#fAddGo');
+      p = await until(page, `p.fight.rows.length > ${had}`);
+      await settled(page);
+      await page.waitFor('JSON.stringify(Array.from(document.querySelectorAll(".fjoins [data-fundo], .fjoins [data-fundopress]"), (b) => b.dataset.fundopress ? "press" : "join")) === \'["join","press"]\'');
+      await press(page, '[data-fundo]');
+      p = await until(page, `p.fight.rows.length === ${had}`);
+      await settled(page);
+      // the press's Undo takes back everyone Fight brought in: the PCs' rows stay
+      await press(page, '[data-fundopress]');
+      p = await until(page, `!p.fight.rows.some((r) => r.note === "Creatures/Rime Imp.md" || r.note === "Creatures/Frost Wolf.md")`);
+      await settled(page);
+      assert.deepStrictEqual(await undos(), [], 'nothing left to undo');
+      assert.ok(p.fight.rows.some((r) => r.kind === 'pc'), 'the PCs are still in');
       assert.deepStrictEqual(p.errors, []);
     });
   });

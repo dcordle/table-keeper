@@ -13,6 +13,7 @@ const { createTableServer, listenLocal } = require('../lib/run-sheet/server');
 const { listSessions, pickSession, stateFileFor } = require('../lib/run-sheet/sessions');
 const { createPlayersDoor } = require('../lib/run-sheet/players-door');
 const { copyFixture, removeFixture } = require('./helpers/systems-fixture');
+const { makePng } = require('./helpers/make-png');
 
 const PARTY = ['Characters/PCs/Ada Moss.md', 'Characters/PCs/Ben Hart.md'];
 const GATE = 'b-d5e382792a';
@@ -40,9 +41,10 @@ function req(port, method, url, body) {
   });
 }
 
-async function runSheet() {
+async function runSheet(edit = null) {
   const vault = copyFixture('run-sheet-app');
   made.push(vault);
+  if (edit) edit(vault);
   const picked = pickSession(listSessions(vault), 'Session 02 - The Test', vault);
   assert.ok(picked.session, picked.error);
   const { file } = stateFileFor(vault, picked.session);
@@ -57,7 +59,7 @@ async function runSheet() {
 function asIf(model, key, { hidden } = {}) {
   const m = model.scenes.find((x) => x.key === key);
   const out = [{ type: 'sceneSeed', key, made: 'prep', people: m.people.map((p) => p.note).filter(Boolean), hidden: hidden || (m.hidden || []).slice(),
-    things: [...new Set([].concat(m.things || [], m.maps || [], m.handouts || []))], backdrop: m.backdrop || null, ...(m.place ? { place: m.place } : {}) }];
+    things: [...new Set([].concat(m.things || [], m.maps || [], m.handouts || []))], backdrop: m.backdrop || null, ...(m.pictureOff ? { pictureOff: true } : {}), ...(m.place ? { place: m.place } : {}) }];
   for (const x of m.people) if (x.note && x.count > 1) out.push({ type: 'sceneCount', key, note: x.note, n: x.count, made: 'prep' });
   out.push({ type: 'sceneUp', key, made: 'prep', companions: (model.companions || []).map((c) => c.note), ...(m.place ? { place: m.place } : {}) });
   return out;
@@ -66,6 +68,34 @@ function asIf(model, key, { hidden } = {}) {
 const noPics = (v) => JSON.parse(JSON.stringify(v).replace(/\/players\/pic\/[0-9a-f]{20}/g, 'PIC'));
 
 describe('POST /api/stage/asif', () => {
+  // #1041: a scene whose note says no_picture goes up without the place's picture, from a fresh Stage
+  it('a scene whose note says no_picture shows the players no picture; one without the mark shows the place\'s', async () => {
+    const edit = (marked) => (vault) => {
+      fs.mkdirSync(path.join(vault, '_attachments'), { recursive: true });
+      fs.writeFileSync(path.join(vault, '_attachments/gate.png'), makePng(8, 8));
+      fs.writeFileSync(path.join(vault, 'Locations/The Gate.md'), '---\nname: The Gate\ntype: location\nportrait: gate.png\n---\n\n## Overview\n\nThe Gate, in the frost.\n');
+      if (marked) {
+        fs.writeFileSync(path.join(vault, 'Chapters/Chapter 1/Scenes/Quiet Gate.md'), '---\ntype: scene\nchapter: "[[Chapter 1]]"\nstatus: planned\nlocations: ["[[The Gate]]"]\nno_picture: true\n---\n\nQuiet.\n');
+      }
+    };
+    const plain = await runSheet(edit(false));
+    const gate = plain.model.scenes.find((x) => x.key === GATE);
+    const shown = (await req(plain.port, 'POST', '/api/stage/asif', { key: GATE, actions: asIf(plain.model, GATE) })).json.view.panels;
+    assert.ok(shown.length && shown[0].backdrop, 'ordinary inheritance: the place\'s picture shows');
+    assert.ok(gate && !gate.pictureOff);
+
+    const t = await runSheet(edit(true));
+    const quiet = t.model.scenes.find((x) => x.sceneNote && /Quiet Gate\.md$/.test(x.sceneNote));
+    assert.ok(quiet && quiet.pictureOff === true, 'the model reads the marker');
+    assert.strictEqual(quiet.place, 'Locations/The Gate.md');
+    const r = await req(t.port, 'POST', '/api/stage/asif', { key: quiet.key, actions: asIf(t.model, quiet.key) });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json.rejected, []);
+    const panel = r.json.view.panels[r.json.at];
+    assert.ok(panel, 'the scene goes up');
+    assert.ok(!panel.backdrop, `no picture behind it: ${JSON.stringify(panel).slice(0, 200)}`);
+  });
+
   it('equals the players\' real view after the same ▶, and names the scene\'s panel', async () => {
     const t = await runSheet();
     const actions = asIf(t.model, GATE);
@@ -231,5 +261,23 @@ describe('POST /api/stage/asif', () => {
     assert.equal((await req(p, 'GET', '/api/stage/asif')).status, 404);
     // the same route answers on the run sheet's own port, so the 404s are the door's
     assert.equal((await req(t.port, 'POST', '/api/stage/asif', { key: GATE, actions: [] })).status, 200);
+  });
+});
+
+// #981: the preview is the players' view, so a heading the player site withholds names no one there either. Brother Ash,
+// on the Gate's panel, made a `publish: stub` page whose `# Count Varga` sits before its one included section.
+describe('POST /api/stage/asif: a withheld heading (#981)', () => {
+  it('names no one in the preview; the GM\'s model keeps the name', async () => {
+    const t = await runSheet((vault) => {
+      const file = path.join(vault, ...ASH.split('/'));
+      const text = fs.readFileSync(file, 'utf8').replace(/^name: .*\r?\n/m, '').replace(/^type: /m, 'publish: stub\npublish_include_sections: [Public]\ntype: ')
+        .replace(/^---\r?\n\r?\n/m, '---\n\n# Count Varga\n\n## Public\nThe gate warden.\n\n');
+      fs.writeFileSync(file, text);
+    });
+    assert.equal(t.model.notes[ASH].name, 'Count Varga', 'the GM keeps the true name');
+    const r = await req(t.port, 'POST', '/api/stage/asif', { key: GATE, actions: asIf(t.model, GATE) });
+    assert.equal(r.status, 200, r.text);
+    assert.ok(r.json.gm[r.json.at].people.includes(ASH), 'he is on the panel (so the next check means something)');
+    assert.doesNotMatch(JSON.stringify(r.json.view), /Varga/, 'the preview never names him by the withheld heading');
   });
 });

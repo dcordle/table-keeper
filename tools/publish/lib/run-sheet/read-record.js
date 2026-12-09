@@ -6,11 +6,12 @@
 
 const crypto = require('node:crypto');
 const pt = require('./plan-text');
-const { buildIndex, stemOf, stemName } = require('./notes');
+const { buildIndex, stemOf, stemName, gmName } = require('./notes');
 const { readSheet } = require('./read');
 const { listSessions, tableLogOf } = require('./sessions');
 const { canonicalNfc } = require('../unicode');
 const RR = require('./web/record-rank');
+const { touchedSince, dayStart: touchedDay } = require('./touched');
 
 const LEFT_OUT = 'Points to land and If-they need a Plan.';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -195,7 +196,12 @@ function readRecord(vaultPath, session, { party = [], deps, index: built = null 
   // A note's display name (Task 11b, F11): its `name`, else its `title`, else its stem with `_` as spaces; never a raw stem.
   const nameOf = (p) => {
     const fm = fmOf(p);
-    for (const v of [fm.name, fm.title]) if (typeof v === 'string' && v.trim()) return v.trim();
+    // `name:`, `title:` (as before), else the one rule party.js reads a PC's name by (#986, gmName): the first heading
+    const named = gmName(fm, '');
+    if (named) return named;
+    if (typeof fm.title === 'string' && fm.title.trim()) return fm.title.trim();
+    const own = gmName(fm, index.has(p) ? index.read(p).body : '');
+    if (own) return own;
     return stemName(p);
   };
   const parentOf = (p) => { const l = pt.links(String(fmOf(p).parent_location || ''))[0]; return l ? index.resolve(l) : null; };
@@ -327,15 +333,19 @@ function readRecord(vaultPath, session, { party = [], deps, index: built = null 
   // Where the crew is
   const pcNotes = model.pcs.map((p) => p.note);
   const byPc = {};
+  const hasLocation = new Set(); // PCs whose note says where they are, resolved to a place or not ("On the road from [[X]]" is no place)
   for (const pc of pcNotes) {
     const val = index.has(pc) ? pt.label(nl(index.read(pc).body), 'Location') : '';
     byPc[pc] = isPlaceholder(val) ? null : whereIn(val);
+    if (!isPlaceholder(val)) hasLocation.add(pc);
   }
   const whereNow = { place: null, text: '', from: null, byPc };
   // The latest wrapped-up session's Table Log (`after`), never tonight's: tonight's own positions live in the state, which
   // survives a restart and a played-not-wrapped reopen (Task 8 fix round 2). This is where the crew starts tonight.
   const logNote = tableLogOf(index, given.after || null).log;
-  const logPlaces = logNote ? placesIn(sectionText(nl(index.read(logNote).body), 2, /^(?:last placed at the table|where everyone ended)$/i)) : [];
+  // only each line's placement counts, never a place linked in its trailing "the GM's note: ..." (#1011)
+  const placementsOnly = (t) => String(t).split('\n').map((l) => l.split(/;\s*the GM's note:/i)[0]).join('\n');
+  const logPlaces = logNote ? placesIn(placementsOnly(sectionText(nl(index.read(logNote).body), 2, /^(?:last placed at the table|where everyone ended)$/i))) : [];
   // Task 11b, F8: then the first place the Handoff links (a place it says they came "from" is where they were, not where
   // they are), and the PC notes last, only when the record says nothing of where they are: a World State Location in
   // words ("the party has walked down") is newer than any PC note, so it never falls back to a stale one. Nor does a PC
@@ -350,6 +360,20 @@ function readRecord(vaultPath, session, { party = [], deps, index: built = null 
   else if (handoffPlace) Object.assign(whereNow, { place: handoffPlace, from: 'handoff' });
   else if (pcPlaces.length && !locItems.length) Object.assign(whereNow, { place: deepest(pcPlaces), from: 'pc-notes' });
   if (whereNow.place) whereNow.text = nameOf(whereNow.place);
+  // A PC note with no Location of its own takes its place from the last Table Log's Last placed at the table (#1011): the line
+  // that starts with the PC's link, the deepest place the rest of it names. A PC note's own Location stays the word.
+  if (logNote) {
+    const placed = sectionText(nl(index.read(logNote).body), 2, /^(?:last placed at the table|where everyone ended)$/i);
+    for (const line of placed.split('\n')) {
+      // only the placement counts: a place named in the trailing "the GM's note: ..." is no one's whereabouts
+      const placement = line.split(/;\s*the GM's note:/i)[0];
+      const pc = index.resolve(pt.links(placement)[0]);
+      if (!pc || !(pc in byPc) || hasLocation.has(pc)) continue;
+      // the text after the PC's own link, read as a Location is (a place they came "from" is no placement)
+      const at = whereIn(placement.replace(/^[^\[]*\[\[[^\]]*\]\]/, ''));
+      if (at) byPc[pc] = at;
+    }
+  }
 
   // Coming up
   const carries = sectionText(gm, 3, /^what carries forward$/i);
@@ -512,10 +536,24 @@ function readRecord(vaultPath, session, { party = [], deps, index: built = null 
     }
   }
 
+  // #1025: the entity notes the GM made or edited since the last played session's day, newest first, from the vault's
+  // touched log (a PC is no entity here; a note gone from the vault is skipped); none without a play date.
+  // The cutoff session is the latest one played before tonight (its Wrap-Up may be deferred), by its play date or its
+  // Wrap-Up's; else the one `after` names.
+  const tonightAt = given.index ? sessions.findIndex((x) => x.index === given.index) : -1;
+  const playedDate = (x) => x.playDate || (x.wrapUp && index.has(x.wrapUp) ? (index.read(x.wrapUp).fm || {}).play_date : null) || null;
+  const cutoff = sessions.slice(0, tonightAt >= 0 ? tonightAt : sessions.length).reverse()
+    .find((x) => (x.played || x.wrapUp) && touchedDay(playedDate(x))) || afterSession;
+  const touched = {
+    since: cutoff ? cutoff.label : null,
+    notes: cutoff ? touchedSince(vaultPath, playedDate(cutoff), (p) => index.has(p) && ENTITY_TYPES.has(typeOf(p))) : [],
+  };
+
   // Every note the page names, by its display name (F11): the PCs, the cards' notes, people and places, the lead's, where
   // the crew is and where each person stands. The page reads a name from here before its own.
   const names = {};
   const named = (p) => { if (p && index.has(p) && !names[p]) names[p] = nameOf(p); };
+  for (const t of touched.notes) named(t.note);
   for (const p of pcNotes) named(p);
   for (const c of cards) for (const p of [...c.notes, ...c.people, ...c.places]) named(p);
   if (lead) for (const p of [lead.place, ...lead.people, ...lead.hits]) named(p);
@@ -533,6 +571,7 @@ function readRecord(vaultPath, session, { party = [], deps, index: built = null 
     world,
     comingUp,
     cards,
+    touched,
     loc,
     peopleAt,
     background,
